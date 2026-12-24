@@ -83,6 +83,11 @@ namespace BestPartIsNoPart
         [UI_Toggle(disabledText = "Off", enabledText = "On", scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
         public bool optimizeColliders = true;
 
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Bake Meshes (Flight)",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_Toggle(disabledText = "Off", enabledText = "On", scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public bool bakeStaticMeshes = true;
+
         [KSPField(isPersistant = false, guiActive = false, guiActiveEditor = false, guiName = "RCS Array",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
         public string arrayStatusDisplay = "Single (1)";
@@ -112,6 +117,9 @@ namespace BestPartIsNoPart
         private bool _started;
         private bool _suppressCallbacks;
         private bool _editorEventHooked;
+        private BPNPStaticMeshBaker.BakeHandle _bakeHandle;
+
+        internal int BakedDrawCallsSaved => _bakeHandle != null ? _bakeHandle.SavedDrawCalls : 0;
 
         public int ParsedRingCount
         {
@@ -195,16 +203,27 @@ namespace BestPartIsNoPart
                 // Ensure RCS & Waterfall bound all cloned thrusterTransforms cleanly
                 BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfallIfFlight: HighLogic.LoadedSceneIsFlight);
                 _scaler.ApplyScaling(part, TotalBlockCount, ref appliedResourceFactor);
+
+                // Flight static mesh baking: 16-32 identical RCS blocks -> 1 draw call (G-Buffer + Shadow Pass)
+                if (HighLogic.LoadedSceneIsFlight && bakeStaticMeshes)
+                    TryBakeStaticMeshesInFlight();
+
                 BPNPTransformUtils.RefreshPartHighlighters(part);
                 if (HighLogic.LoadedSceneIsEditor)
                     ClusterAdapterState.NotifyTweakScaleMassCost(part);
             }
 
+            UpdateStatusString();
             UpdatePawVisibility(refreshWindow: false);
         }
 
         private void OnDestroy()
         {
+            if (_bakeHandle != null)
+            {
+                _bakeHandle.RestoreAndDispose(destroyGameObjects: false);
+                _bakeHandle = null;
+            }
             if (_editorEventHooked)
             {
                 GameEvents.onEditorPartEvent.Remove(OnEditorPartEvent);
@@ -220,6 +239,7 @@ namespace BestPartIsNoPart
                 copy._baseCoMOffset = _baseCoMOffset;
                 copy._baseCoMCaptured = _baseCoMCaptured;
                 copy.appliedResourceFactor = appliedResourceFactor;
+                copy.bakeStaticMeshes = bakeStaticMeshes;
             }
         }
 
@@ -272,7 +292,16 @@ namespace BestPartIsNoPart
 
             // Re-compensate slot offsets for new modelRoot.localScale so blocks stay glued to tank wall!
             if (TotalBlockCount > 1 && _slotRoots != null)
+            {
+                bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
+                if (wasBaked) ClearBakedMeshes();
                 PositionSlotsAndCoM();
+                if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes)
+                {
+                    TryBakeStaticMeshesInFlight();
+                    BPNPTransformUtils.RefreshPartHighlighters(part);
+                }
+            }
         }
 
         public void OnAfterB9SubtypeChanged()
@@ -283,9 +312,16 @@ namespace BestPartIsNoPart
 
             if (TotalBlockCount > 1 && _slotRoots != null && _slotRoots.Length > 1)
             {
+                bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
+                if (wasBaked) ClearBakedMeshes();
                 ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
                 PositionSlotsAndCoM();
                 BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfallIfFlight: HighLogic.LoadedSceneIsFlight);
+                if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes)
+                {
+                    TryBakeStaticMeshesInFlight();
+                    BPNPTransformUtils.RefreshPartHighlighters(part);
+                }
             }
             if (HighLogic.LoadedSceneIsEditor)
                 ClusterAdapterState.NotifyTweakScaleMassCost(part);
@@ -294,7 +330,32 @@ namespace BestPartIsNoPart
         public void OnAfterPartVariantRefreshed()
         {
             if (!_started || TotalBlockCount <= 1 || _slotRoots == null || _slotRoots.Length <= 1) return;
+            bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
+            if (wasBaked) ClearBakedMeshes();
             ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
+            if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes)
+            {
+                TryBakeStaticMeshesInFlight();
+                BPNPTransformUtils.RefreshPartHighlighters(part);
+            }
+        }
+
+        private void TryBakeStaticMeshesInFlight()
+        {
+            if (!HighLogic.LoadedSceneIsFlight || part == null || TotalBlockCount <= 1) return;
+            ClearBakedMeshes();
+            Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
+            if (modelRoot == null) return;
+            _bakeHandle = BPNPStaticMeshBaker.BakeWeldedMeshes(part, modelRoot);
+        }
+
+        private void ClearBakedMeshes()
+        {
+            if (_bakeHandle != null)
+            {
+                _bakeHandle.RestoreAndDispose(destroyGameObjects: true);
+                _bakeHandle = null;
+            }
         }
 
         public void OnAfterWaterfallInitialized()
@@ -501,6 +562,7 @@ namespace BestPartIsNoPart
             HookEditorField(nameof(radiusOffset), OnAxisOrPoseChanged);
             HookEditorField(nameof(angleOffsetDeg), OnAxisOrPoseChanged);
             HookEditorField(nameof(optimizeColliders), OnOptimizeCollidersChanged);
+            HookEditorField(nameof(bakeStaticMeshes), OnBakeMeshesChanged);
         }
 
         private void HookEditorField(string fieldName, Callback<BaseField, object> cb)
@@ -530,6 +592,7 @@ namespace BestPartIsNoPart
             SetVis(nameof(radiusOffset), !hiddenByMerge && r > 1, false);
             SetVis(nameof(angleOffsetDeg), !hiddenByMerge && r > 1, false);
             SetVis(nameof(optimizeColliders), !hiddenByMerge && total > 4, false);
+            SetVis(nameof(bakeStaticMeshes), !hiddenByMerge && isArray, false);
             SetVis(nameof(arrayStatusDisplay), !hiddenByMerge && isArray, !hiddenByMerge && isArray);
 
             if (refreshWindow && part != null)
@@ -557,7 +620,10 @@ namespace BestPartIsNoPart
             string desc = r > 1 ? $"{r}x Ring" : "Single";
             if (dualRing) desc += " + Dual";
             if (p > 1) desc += $" x{p} Pack";
-            arrayStatusDisplay = $"{desc} ({total} blocks)";
+            if (HighLogic.LoadedSceneIsFlight && _bakeHandle != null && _bakeHandle.IsBaked)
+                arrayStatusDisplay = $"{desc} ({total}) | {_bakeHandle.SourceRendererCount}->{_bakeHandle.BakedDrawCallCount} draws";
+            else
+                arrayStatusDisplay = $"{desc} ({total} blocks)";
         }
 
         private void OnRebuildParamChanged(BaseField f, object oldVal)
@@ -610,6 +676,13 @@ namespace BestPartIsNoPart
                 if (m._slotRoots != null)
                     BPNPTransformUtils.ApplyUniformColliderLod(m._slotRoots, opt, 5);
             });
+        }
+
+        private void OnBakeMeshesChanged(BaseField f, object oldVal)
+        {
+            if (_suppressCallbacks) return;
+            bool bk = bakeStaticMeshes;
+            ApplyToSelfAndSymmetry(m => m.bakeStaticMeshes = bk);
         }
 
         private void ApplyToSelfAndSymmetry(Action<ModuleBPNPRcsArray> action)

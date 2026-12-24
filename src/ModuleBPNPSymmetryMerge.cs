@@ -44,6 +44,11 @@ namespace BestPartIsNoPart
         [UI_Toggle(disabledText = "Off", enabledText = "On", scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
         public bool optimizeColliders = true;
 
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Bake Meshes (Flight)",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_Toggle(disabledText = "Off", enabledText = "On", scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public bool bakeStaticMeshes = true;
+
         [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Max Active Lights",
             guiFormat = "F0",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
@@ -70,9 +75,13 @@ namespace BestPartIsNoPart
         private bool _hasLights;
         private bool _started;
         private bool _pawEventHooked;
+        private BPNPStaticMeshBaker.BakeHandle _bakeHandle;
 
         public bool IsMerged => mergedCount > 1 && _slots.Count > 0;
         public int MergedCount => mergedCount;
+        internal bool HasEngines => _hasEngines;
+        internal bool HasRcs => _hasRcs;
+        internal int BakedDrawCallsSaved => _bakeHandle != null ? _bakeHandle.SavedDrawCalls : 0;
 
         #endregion
 
@@ -196,6 +205,11 @@ namespace BestPartIsNoPart
                 }
 
                 _passiveScaler.ApplyScaling(part, mergedCount, ref appliedResourceFactor);
+
+                // Flight static mesh baking for passive parts, RCS blocks, and spotlight housings (skips engines & dynamic light lenses)
+                if (HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && !_hasEngines && mergedCount >= 2)
+                    TryBakeStaticMeshesInFlight();
+
                 BPNPTransformUtils.RefreshPartHighlighters(part);
 
                 if (HighLogic.LoadedSceneIsEditor)
@@ -223,6 +237,11 @@ namespace BestPartIsNoPart
 
         private void OnDestroy()
         {
+            if (_bakeHandle != null)
+            {
+                _bakeHandle.RestoreAndDispose(destroyGameObjects: false);
+                _bakeHandle = null;
+            }
             if (_pawEventHooked)
             {
                 GameEvents.onPartActionUIShown.Remove(OnPawShown);
@@ -239,6 +258,7 @@ namespace BestPartIsNoPart
                 copy._baseCoMOffset = _baseCoMOffset;
                 copy._baseCoMCaptured = _baseCoMCaptured;
                 copy.appliedResourceFactor = appliedResourceFactor;
+                copy.bakeStaticMeshes = bakeStaticMeshes;
                 copy._slots.Clear();
                 for (int i = 0; i < _slots.Count; i++)
                 {
@@ -308,7 +328,16 @@ namespace BestPartIsNoPart
                 _engineAdapters.ApplyActiveScaling(_slotActiveAllOn, mergedCount, mergedCount);
 
             if (IsMerged && _slotRoots != null)
+            {
+                bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
+                if (wasBaked) ClearBakedMeshes();
                 PositionMergedSlotsAndCoM();
+                if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && !_hasEngines)
+                {
+                    TryBakeStaticMeshesInFlight();
+                    BPNPTransformUtils.RefreshPartHighlighters(part);
+                }
+            }
         }
 
         public void OnAfterB9SubtypeChanged()
@@ -322,10 +351,17 @@ namespace BestPartIsNoPart
 
             if (IsMerged && _slotRoots != null && _slotRoots.Length > 1)
             {
+                bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
+                if (wasBaked) ClearBakedMeshes();
                 ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
                 PositionMergedSlotsAndCoM();
                 if (_hasRcs) BPNPTransformUtils.RefreshRcsModules(part, HighLogic.LoadedSceneIsFlight);
                 if (_hasLights) BPNPTransformUtils.RefreshLightModules(part, _slotRoots, Mathf.RoundToInt(maxActiveLights));
+                if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && !_hasEngines)
+                {
+                    TryBakeStaticMeshesInFlight();
+                    BPNPTransformUtils.RefreshPartHighlighters(part);
+                }
             }
             if (HighLogic.LoadedSceneIsEditor)
                 ClusterAdapterState.NotifyTweakScaleMassCost(part);
@@ -334,7 +370,87 @@ namespace BestPartIsNoPart
         public void OnAfterPartVariantRefreshed()
         {
             if (!_started || !IsMerged || _slotRoots == null || _slotRoots.Length <= 1) return;
+            bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
+            if (wasBaked) ClearBakedMeshes();
             ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
+            if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && !_hasEngines)
+            {
+                TryBakeStaticMeshesInFlight();
+                BPNPTransformUtils.RefreshPartHighlighters(part);
+            }
+        }
+
+        private void TryBakeStaticMeshesInFlight()
+        {
+            if (!HighLogic.LoadedSceneIsFlight || part == null || !IsMerged || _hasEngines) return;
+            ClearBakedMeshes();
+            Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
+            if (modelRoot == null) return;
+
+            HashSet<Renderer> excluded = _hasLights ? CollectDynamicLightRenderers() : null;
+            _bakeHandle = BPNPStaticMeshBaker.BakeWeldedMeshes(part, modelRoot, excluded);
+        }
+
+        private void ClearBakedMeshes()
+        {
+            if (_bakeHandle != null)
+            {
+                _bakeHandle.RestoreAndDispose(destroyGameObjects: true);
+                _bakeHandle = null;
+            }
+        }
+
+        /// <summary>
+        /// Excludes emissive lens &amp; flare renderers of ModuleLight so spotlight housings still bake into 1 draw call
+        /// while lenses and flares continue toggling/dimming dynamically.
+        /// </summary>
+        private HashSet<Renderer> CollectDynamicLightRenderers()
+        {
+            if (part == null || _slotRoots == null) return null;
+            SoftInterop.EnsureInitialized();
+            var lightMods = part.GetComponents<ModuleLight>();
+            if (lightMods == null || lightMods.Length == 0) return null;
+
+            HashSet<Renderer> excluded = null;
+            for (int i = 0; i < lightMods.Length; i++)
+            {
+                ModuleLight ml = lightMods[i];
+                if (ml == null) continue;
+
+                var primaryMesh = SoftInterop.LightMeshRendererField != null
+                    ? SoftInterop.LightMeshRendererField.GetValue(ml) as MeshRenderer
+                    : null;
+                var primaryFlare = SoftInterop.LightFlareRendererField != null
+                    ? SoftInterop.LightFlareRendererField.GetValue(ml) as Renderer
+                    : null;
+
+                if (primaryMesh != null)
+                {
+                    if (excluded == null) excluded = new HashSet<Renderer>();
+                    excluded.Add(primaryMesh);
+                    string lensName = primaryMesh.gameObject.name;
+                    for (int s = 1; s < _slotRoots.Length; s++)
+                    {
+                        Transform ct = ClusterGeometryBuilder.FindChildRecursive(_slotRoots[s], lensName);
+                        var cr = ct != null ? ct.GetComponent<Renderer>() : null;
+                        if (cr != null) excluded.Add(cr);
+                    }
+                }
+
+                if (primaryFlare != null)
+                {
+                    if (excluded == null) excluded = new HashSet<Renderer>();
+                    excluded.Add(primaryFlare);
+                    string flareName = primaryFlare.gameObject.name;
+                    for (int s = 1; s < _slotRoots.Length; s++)
+                    {
+                        Transform ct = ClusterGeometryBuilder.FindChildRecursive(_slotRoots[s], flareName);
+                        var cr = ct != null ? ct.GetComponent<Renderer>() : null;
+                        if (cr != null) excluded.Add(cr);
+                    }
+                }
+            }
+            return excluded;
         }
 
         public void OnAfterWaterfallInitialized()
@@ -429,6 +545,16 @@ namespace BestPartIsNoPart
         #endregion
 
         #region Core Merge & Unmerge Algorithms
+
+        internal int ExecuteMergeFromOptimizer(bool symmetryOnly)
+        {
+            if (!HighLogic.LoadedSceneIsEditor || EditorLogic.fetch == null || EditorLogic.fetch.ship == null || IsMerged)
+                return 0;
+            return ExecuteMergeWithParentSymmetryBroadcast(symmetryOnly);
+        }
+
+        internal List<Part> GetEligibleCandidatesForOptimizer(bool symmetryOnly) =>
+            CollectEligibleCandidates(symmetryOnly);
 
         /// <summary>
         /// Executes the merge on this part AND automatically broadcasts the identical per-parent merge across
@@ -791,6 +917,20 @@ namespace BestPartIsNoPart
                         BPNPTransformUtils.RefreshLightModules(part, _slotRoots, Mathf.RoundToInt(maxActiveLights));
                 };
             }
+
+            BaseField bakeFld = Fields[nameof(bakeStaticMeshes)];
+            if (bakeFld?.uiControlEditor != null)
+            {
+                bakeFld.uiControlEditor.onFieldChanged = (f, old) =>
+                {
+                    if (part?.symmetryCounterparts == null) return;
+                    for (int i = 0; i < part.symmetryCounterparts.Count; i++)
+                    {
+                        var other = part.symmetryCounterparts[i]?.FindModuleImplementing<ModuleBPNPSymmetryMerge>();
+                        if (other != null) other.bakeStaticMeshes = bakeStaticMeshes;
+                    }
+                };
+            }
         }
 
         private void OnPawShown(UIPartActionWindow window, Part targetPart)
@@ -808,11 +948,16 @@ namespace BestPartIsNoPart
             BaseEvent unmEvt = Events[nameof(UnmergeEvent)];
             BaseField stFld = Fields[nameof(mergeStatusDisplay)];
             BaseField colFld = Fields[nameof(optimizeColliders)];
+            BaseField bakeFld = Fields[nameof(bakeStaticMeshes)];
             BaseField ltFld = Fields[nameof(maxActiveLights)];
 
             if (IsMerged)
             {
-                mergeStatusDisplay = $"{mergedCount}x ({(mergedFromSymmetry ? "Symmetry" : "Siblings")})";
+                string modeStr = mergedFromSymmetry ? "Symmetry" : "Siblings";
+                if (HighLogic.LoadedSceneIsFlight && _bakeHandle != null && _bakeHandle.IsBaked)
+                    mergeStatusDisplay = $"{mergedCount}x ({modeStr}) | {_bakeHandle.SourceRendererCount}->{_bakeHandle.BakedDrawCallCount} draws";
+                else
+                    mergeStatusDisplay = $"{mergedCount}x ({modeStr})";
                 if (stFld != null) { stFld.guiActive = true; stFld.guiActiveEditor = true; }
                 if (symEvt != null) symEvt.guiActiveEditor = false;
                 if (sibEvt != null) sibEvt.guiActiveEditor = false;
@@ -822,6 +967,7 @@ namespace BestPartIsNoPart
                     unmEvt.guiName = $"Unmerge ({mergedCount}x)";
                 }
                 if (colFld != null) colFld.guiActiveEditor = mergedCount > 8;
+                if (bakeFld != null) bakeFld.guiActiveEditor = !_hasEngines && mergedCount >= 2;
                 if (ltFld != null) ltFld.guiActiveEditor = _hasLights && mergedCount > 4;
             }
             else
@@ -830,6 +976,7 @@ namespace BestPartIsNoPart
                 if (stFld != null) { stFld.guiActive = false; stFld.guiActiveEditor = false; }
                 if (unmEvt != null) unmEvt.guiActiveEditor = false;
                 if (colFld != null) colFld.guiActiveEditor = false;
+                if (bakeFld != null) bakeFld.guiActiveEditor = false;
                 if (ltFld != null) ltFld.guiActiveEditor = false;
 
                 if (HighLogic.LoadedSceneIsEditor)

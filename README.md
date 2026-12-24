@@ -5,7 +5,7 @@
 ### *"The best part is no part."* — Slash your KSP 1.12.5 part count by 50–85% without sacrificing a single nozzle, tank, RCS thruster, or spotlight.
 
 [![KSP Version](https://img.shields.io/badge/KSP-1.12.5-1E90FF?style=for-the-badge)](https://www.kerbalspaceprogram.com/)
-[![Release](https://img.shields.io/badge/Version-2.3.1-00C853?style=for-the-badge)](https://github.com/rafifgpt21-ai/bpnp/releases)
+[![Release](https://img.shields.io/badge/Version-2.4.0-00C853?style=for-the-badge)](https://github.com/rafifgpt21-ai/bpnp/releases)
 [![Flight Overhead](https://img.shields.io/badge/Flight_CPU-0.000_ms_Passive-00B8D4?style=for-the-badge)](#performance-engineering)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge)](LICENSE)
 
@@ -146,6 +146,19 @@ BestPartIsNoPart has **zero hard dependencies on optional mods** (all third-part
 ---
 
 ## Changelog
+
+### v2.4.0 — Mesh Baking Everywhere, Crewed Hab Weld Anchors, Deployable Antenna Arrays & 1-Click Craft Optimizer
+* **Added Flight Static Mesh Baking (`BPNPStaticMeshBaker`) to `ModuleBPNPSymmetryMerge` & `ModuleBPNPRcsArray`:**
+  * Combines static, readable, triangle-topology `MeshRenderer`s sharing `(Material, ShadowCastingMode, receiveShadows, layer)` into chunked `UInt16` meshes once during Flight `OnStartFinished` (default enabled, toggleable per part via `Bake Meshes (Flight)` in the VAB/SPH PAW), dramatically cutting G-Buffer and Shadow Cascade draw calls under Blackrack's `Deferred`.
+  * Automatically excludes dynamic `ModuleLight` lens/flare renderers (so spotlight housings bake while animated lenses & flares remain 100% dynamic), skips engine merges (`_hasEngines`), safely unbakes/re-bakes across `TweakScale` / `B9PartSwitch` / `ModulePartVariants`, shows live `X->Y draws` in Flight PAW, and destroys all runtime `Mesh` objects in `OnDestroy()` (0 B VRAM leak).
+* **Added Crewed Parts as Anchor-Only in `ModuleBPNPWeld` (`BestPartIsNoPart_Weld.cfg` Rule 2):**
+  * Safe crewed habitats, laboratories, airlocks, and command pods (`#CrewCapacity[>0]`) can now serve as the **surviving root Anchor** of a welded assembly while absorbing adjacent passive structural trusses, fuel tanks, and batteries — keeping IVA, crew seats, hatches, `ModuleCommand`, `ModuleScienceLab`, and animated windows/doors 100% intact.
+  * Strict safety gate in both the VAB HUD and `ExecuteWeld`: crewed parts are **Anchor-Only** (never absorbed into another part), flood-fill (`+ Connected Safe`) never climbs past a crewed root or pulls in other crewed parts, and Flight static mesh baking on crewed anchors is scoped strictly to absorbed `BPNP_WELD_*` slots so habitat IVA/window/hatch meshes remain untouched.
+* **Added Deployable Antenna Array Support in `ModuleBPNPDeployableArray` (`BestPartIsNoPart_DeployableArray.cfg` Rule 3):**
+  * Extends `ModuleBPNPDeployableArray` to all standalone `ModuleDeployableAntenna` parts (both stock `ModuleDataTransmitter` and `NearFutureExploration.ModuleDataTransmitterFeedeable` via subclass inheritance), synchronizing deploy/retract animations and break states across `2x–8x` Linear/Mirrored/Radial arrays while accurately scaling combined CommNet range (`basePower * N^combinableExponent`) and re-capturing base power across `TweakScale`/`B9PartSwitch` edits.
+* **Added 1-Click Craft Optimizer & Live Craft Stats Counter to the VAB/SPH HUD (`Alt+W`, `BPNPWeldEditorAddon`):**
+  * Always-visible **Live Craft Stats Banner** (event-cached on ship change, 0 per-frame GC) showing current part count, total BPNP parts saved with per-module breakdown (`Cluster`, `RCS`, `Array`, `Merge`, `Weld`), and estimated Flight draw calls saved from mesh baking.
+  * New **`Optimizer` tab** alongside `Part Weld` that audits the entire ship in one click: **Mergeable Leaf Groups** (`Show` / `Merge`), **Struts → Safe Rigid Autostrut** (`CModuleStrut` only — skips wheels/robotics and never touches `CModuleFuelLine`), **Weldable Chains ≥ 3 parts** (including Crewed Hab Anchor chains with `Pick (-X)` preview), **RCS Symmetry Groups** (`Show`), and a single-Undo **`Optimize All Safe`** action (`EditorLogic.fetch.SetBackup()`).
 
 ### v2.3.1
 * **Fixed** active radiator pump power scaling in `BPNPPassiveScaler`: `ModuleActiveRadiator.resHandler.inputResources` (ElectricCharge / pump resource draw, shared by both stock `ModuleActiveRadiator` and `SystemHeat.ModuleSystemHeatRadiator`) now scales accurately by panel/part count `N` (with re-entrant 1x restore & recapture across `TweakScale` and `B9PartSwitch` changes) for both `ModuleBPNPDeployableArray` and `ModuleBPNPSymmetryMerge`.

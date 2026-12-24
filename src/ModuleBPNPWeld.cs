@@ -142,6 +142,7 @@ namespace BestPartIsNoPart
 
         public bool IsWelded => isWelded && _weldedParts.Count > 0;
         public int WeldedPartCount => weldedPartCount;
+        internal int BakedDrawCallsSaved => _bakeHandle != null ? _bakeHandle.SavedDrawCalls : 0;
 
         #endregion
 
@@ -560,7 +561,11 @@ namespace BestPartIsNoPart
             ClearBakedMeshes();
             Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
             if (modelRoot == null) return;
-            _bakeHandle = BPNPStaticMeshBaker.BakeWeldedMeshes(part, modelRoot);
+
+            // On a Crewed Anchor-Only part, bake ONLY the absorbed BPNP_WELD_* passive slots so the habitat's
+            // own IVA/window/hatch/animated meshes remain 100% untouched.
+            List<Transform> scope = part.CrewCapacity > 0 ? _slotRoots : null;
+            _bakeHandle = BPNPStaticMeshBaker.BakeWeldedMeshes(part, modelRoot, extraExcludedRenderers: null, onlyUnderRoots: scope);
         }
 
         private void ClearBakedMeshes()
@@ -643,6 +648,19 @@ namespace BestPartIsNoPart
             {
                 error = "Anchor is already welded (Unweld first).";
                 return false;
+            }
+            if (!BPNPPartSafety.IsWeldAnchorEligiblePart(part, out string anchorErr))
+            {
+                error = anchorErr ?? "Anchor part is not weld-eligible.";
+                return false;
+            }
+            for (int i = 0; i < absorbedBfs.Count; i++)
+            {
+                if (!BPNPPartSafety.IsWeldAbsorbablePart(absorbedBfs[i], out string absErr))
+                {
+                    error = "Cannot absorb " + (absorbedBfs[i]?.partInfo?.title ?? "part") + ": " + (absErr ?? "not eligible");
+                    return false;
+                }
             }
 
             CaptureBaseCoM();

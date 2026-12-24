@@ -350,7 +350,7 @@ namespace BestPartIsNoPart
 
         public override string GetInfo()
         {
-            return "Configurable Linear Line (1–8x, optional Mirrored Pair) or Radial Ring (2–8x) deployable solar panel / radiator array in a single part. Synchronized animation, sun tracking, and 2 Hz multi-point occlusion.";
+            return "Configurable Linear Line (1–8x, optional Mirrored Pair) or Radial Ring (2–8x) deployable solar panel, radiator, or antenna array in a single part. Synchronized animation, sun tracking, CommNet power combining, and 2 Hz multi-point occlusion.";
         }
 
         public Callback<Rect> GetDrawModulePanelCallback() => null;
@@ -901,7 +901,15 @@ namespace BestPartIsNoPart
             {
                 var rad = part.FindModuleImplementing<ModuleDeployableRadiator>();
                 if (rad != null)
+                {
                     _deployPart = rad;
+                }
+                else
+                {
+                    var ant = part.FindModuleImplementing<ModuleDeployableAntenna>();
+                    if (ant != null)
+                        _deployPart = ant;
+                }
             }
 
             if (_deployPart == null) return;

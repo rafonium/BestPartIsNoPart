@@ -74,6 +74,7 @@ namespace BestPartIsNoPart
             public int BakedDrawCallCount;
 
             public bool IsBaked => BakedMeshes.Count > 0;
+            public int SavedDrawCalls => IsBaked ? Mathf.Max(0, SourceRendererCount - BakedDrawCallCount) : 0;
 
             public void RestoreAndDispose(bool destroyGameObjects)
             {
@@ -106,18 +107,41 @@ namespace BestPartIsNoPart
             }
         }
 
-        public static BakeHandle BakeWeldedMeshes(Part part, Transform modelRoot)
+        public static BakeHandle BakeWeldedMeshes(
+            Part part,
+            Transform modelRoot,
+            HashSet<Renderer> extraExcludedRenderers = null,
+            List<Transform> onlyUnderRoots = null)
         {
             if (part == null || modelRoot == null) return null;
 
             // Collect any renderer names/instances controlled by ModuleColorChanger so dynamic glow/tints are never baked
-            HashSet<Renderer> excludedRenderers = null;
+            HashSet<Renderer> excludedRenderers = extraExcludedRenderers != null
+                ? new HashSet<Renderer>(extraExcludedRenderers)
+                : null;
             HashSet<string> excludedNames = null;
             bool skipAllForColorChanger = false;
-            CollectColorChangerExclusions(part, ref excludedRenderers, ref excludedNames, ref skipAllForColorChanger);
+            if (onlyUnderRoots == null)
+                CollectColorChangerExclusions(part, ref excludedRenderers, ref excludedNames, ref skipAllForColorChanger);
             if (skipAllForColorChanger) return null;
 
-            MeshRenderer[] renderers = modelRoot.GetComponentsInChildren<MeshRenderer>(includeInactive: false);
+            MeshRenderer[] renderers;
+            if (onlyUnderRoots != null)
+            {
+                var scoped = new List<MeshRenderer>(32);
+                for (int r = 0; r < onlyUnderRoots.Count; r++)
+                {
+                    Transform rt = onlyUnderRoots[r];
+                    if (rt == null) continue;
+                    MeshRenderer[] sub = rt.GetComponentsInChildren<MeshRenderer>(includeInactive: false);
+                    if (sub != null && sub.Length > 0) scoped.AddRange(sub);
+                }
+                renderers = scoped.ToArray();
+            }
+            else
+            {
+                renderers = modelRoot.GetComponentsInChildren<MeshRenderer>(includeInactive: false);
+            }
             if (renderers == null || renderers.Length < 2) return null;
 
             Matrix4x4 rootWorldToLocal = modelRoot.worldToLocalMatrix;

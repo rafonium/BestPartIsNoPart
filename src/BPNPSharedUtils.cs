@@ -145,6 +145,106 @@ namespace BestPartIsNoPart
             return true;
         }
 
+        // Modules disallowed even on a Crewed Anchor-Only Part (physics/propulsion/aero/docking/staging/robotics)
+        private static readonly HashSet<string> CrewedAnchorBlacklist = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "ModuleEngines",
+            "ModuleEnginesFX",
+            "ModuleLiftingSurface",
+            "ModuleControlSurface",
+            "ModuleAeroSurface",
+            "FARWingAerodynamicModel",
+            "FARControllableSurface",
+            "ModuleWheelBase",
+            "ModuleWheelSuspension",
+            "KSPWheelBase",
+            "ModuleDecouple",
+            "ModuleAnchoredDecoupler",
+            "ModuleDockingNode",
+            "ModuleGrappleNode",
+            "ModuleParachute",
+            "RealChuteModule",
+            "RealChuteFAR",
+            "LaunchClamp",
+            "ModuleProceduralFairing",
+            "ProceduralPart",
+            "CModuleStrut",
+            "CModuleFuelLine",
+            "CompoundPartModule",
+            "ModuleBPNPEngineCluster",
+            "ModuleBPNPRcsArray",
+            "ModuleBPNPDeployableArray"
+        };
+
+        /// <summary>
+        /// Returns true if this part is safe to be ABSORBED into a welded assembly (always uncrewed, passive).
+        /// </summary>
+        public static bool IsWeldAbsorbablePart(Part part, out string reason) => IsWeldEligiblePart(part, out reason);
+
+        /// <summary>
+        /// Returns true if this part is a Crewed part that may act ONLY as the surviving Weld Anchor
+        /// (retaining its IVA, crew seats, hatches, ModuleCommand/ScienceLab untouched while absorbing passive neighbors).
+        /// </summary>
+        public static bool IsCrewedAnchorOnly(Part part) =>
+            part != null && part.CrewCapacity > 0 && IsWeldAnchorEligiblePart(part, out _);
+
+        /// <summary>
+        /// Returns true if this part may serve as the surviving root Anchor of a welded assembly
+        /// (either any passive weldable part OR a safe Crewed habitat/lab/command pod).
+        /// </summary>
+        public static bool IsWeldAnchorEligiblePart(Part part, out string reason)
+        {
+            if (part == null || part.partInfo == null)
+            {
+                reason = "Invalid part";
+                return false;
+            }
+            if (part.CrewCapacity <= 0)
+                return IsWeldEligiblePart(part, out reason);
+
+            reason = null;
+            if (part is CompoundPart)
+            {
+                reason = "Strut / Fuel Line";
+                return false;
+            }
+
+            if (part.Modules != null)
+            {
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm == null) continue;
+                    string typeName = pm.GetType().Name;
+
+                    if (pm is ModuleBPNPSymmetryMerge sm && sm.IsMerged)
+                    {
+                        reason = "Unmerge symmetry first";
+                        return false;
+                    }
+                    if (pm is ModuleBPNPWeld weld && weld.IsWelded)
+                    {
+                        reason = "Already welded (Unweld first)";
+                        return false;
+                    }
+                    if (CrewedAnchorBlacklist.Contains(typeName) ||
+                        pm is ModuleEngines || pm is ModuleLiftingSurface ||
+                        pm is ModuleWheelBase || pm is ModuleDecouple || pm is ModuleAnchoredDecoupler ||
+                        pm is ModuleDockingNode || pm is ModuleParachute ||
+                        typeName.StartsWith("ModuleRobotic", StringComparison.Ordinal) ||
+                        typeName.StartsWith("KSPWheel", StringComparison.Ordinal) ||
+                        typeName.StartsWith("Procedural", StringComparison.Ordinal) ||
+                        typeName.StartsWith("FAR", StringComparison.Ordinal))
+                    {
+                        reason = "Unsupported on crewed anchor: " + typeName;
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
         public static bool IsWeldEligiblePart(Part part, out string reason)
         {
             reason = null;
@@ -1434,6 +1534,11 @@ namespace BestPartIsNoPart
                     }
                 }
             }
+            for (int i = 0; i < _antennas.Length; i++)
+            {
+                if (_antennas[i].Ant != null)
+                    _antennas[i].BasePower = _antennas[i].Ant.antennaPower;
+            }
             for (int i = 0; i < _lights.Length; i++)
             {
                 if (_lights[i].Light != null)
@@ -1550,6 +1655,11 @@ namespace BestPartIsNoPart
                     ab.Ant.antennaPower = ab.BasePower;
             }
 
+            for (int i = 0; i < _antennas.Length; i++)
+            {
+                if (_antennas[i].Ant != null)
+                    _antennas[i].BasePower = _antennas[i].Ant.antennaPower;
+            }
             for (int i = 0; i < _lights.Length; i++)
             {
                 LightRateBase lb = _lights[i];
