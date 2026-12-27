@@ -1,12 +1,31 @@
-# Build outputs
+# Build outputs and compiled binaries (attach release zips to GitHub Releases)
 src/bin/
 src/obj/
+**/bin/
+**/obj/
 *.dll
 *.pdb
 *.mdb
 *.zip
 
-# IDE & editor files
+# Local workspace agent metadata (kept on local disk only)
+CONTEXT.md
+AGENTS.md
+
+# Local asset pipelines, scratch work, and dev helper scripts
+work/
+tools/
+scripts/
+blender/
+prototype/
+build.ps1
+rebuild.ps1
+rebuild-assets.ps1
+**/__pycache__/
+*.pyc
+*.pyo
+
+# IDE, OS, and editor clutter
 .vs/
 .vscode/
 .idea/
@@ -14,8 +33,11 @@ src/obj/
 *.suo
 *.sln.docstates
 *.cache
-
-# OS junk
 .DS_Store
 Thumbs.db
 Desktop.ini
+*.log
+*.tmp
+
+# Keep local planning notes outside public repo
+docs/
