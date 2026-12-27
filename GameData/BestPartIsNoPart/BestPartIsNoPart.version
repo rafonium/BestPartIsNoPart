@@ -1,31 +1,31 @@
 {
-  "NAME": "BestPartIsNoPart",
-  "URL": "https://raw.githubusercontent.com/rafifgpt21-ai/bpnp/main/GameData/BestPartIsNoPart/BestPartIsNoPart.version",
-  "DOWNLOAD": "https://github.com/rafifgpt21-ai/bpnp/releases",
-  "GITHUB": {
-    "USERNAME": "rafifgpt21-ai",
-    "REPOSITORY": "bpnp",
-    "ALLOW_PRE_RELEASE": false
-  },
-  "VERSION": {
-    "MAJOR": 2,
-    "MINOR": 5,
-    "PATCH": 0,
-    "BUILD": 0
-  },
-  "KSP_VERSION": {
-    "MAJOR": 1,
-    "MINOR": 12,
-    "PATCH": 5
-  },
-  "KSP_VERSION_MIN": {
-    "MAJOR": 1,
-    "MINOR": 12,
-    "PATCH": 0
-  },
-  "KSP_VERSION_MAX": {
-    "MAJOR": 1,
-    "MINOR": 12,
-    "PATCH": 99
-  }
+    "NAME":  "BestPartIsNoPart",
+    "URL":  "https://raw.githubusercontent.com/rafonium/BestPartIsNoPart/main/GameData/BestPartIsNoPart/BestPartIsNoPart.version",
+    "DOWNLOAD":  "https://github.com/rafonium/BestPartIsNoPart/releases",
+    "GITHUB":  {
+                   "USERNAME":  "rafonium",
+                   "REPOSITORY":  "BestPartIsNoPart",
+                   "ALLOW_PRE_RELEASE":  false
+               },
+    "VERSION":  {
+                    "MAJOR":  2,
+                    "MINOR":  5,
+                    "PATCH":  0,
+                    "BUILD":  0
+                },
+    "KSP_VERSION":  {
+                        "MAJOR":  1,
+                        "MINOR":  12,
+                        "PATCH":  5
+                    },
+    "KSP_VERSION_MIN":  {
+                            "MAJOR":  1,
+                            "MINOR":  12,
+                            "PATCH":  0
+                        },
+    "KSP_VERSION_MAX":  {
+                            "MAJOR":  1,
+                            "MINOR":  12,
+                            "PATCH":  99
+                        }
 }
