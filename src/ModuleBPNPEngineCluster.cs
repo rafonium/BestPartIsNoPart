@@ -49,32 +49,111 @@ namespace BestPartIsNoPart
         [UI_FloatRange(minValue = 0f, maxValue = 28f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
         public float outerRingCount = 0f;
 
-        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Inner Ring Radius",
-            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
-        [UI_FloatRange(minValue = 0.60f, maxValue = 2.20f, stepIncrement = 0.05f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
-        public float innerRadiusMult = 1.0f;
+        // --- Per-Ring Offset Scope Selector & Geometry Fine-Tuning (zero-rebuild transform updates) ---
 
-        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Outer Ring Radius",
+        [KSPField(isPersistant = false, guiActive = false, guiActiveEditor = false, guiName = "Edit Offsets For",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
-        [UI_FloatRange(minValue = 0.60f, maxValue = 2.20f, stepIncrement = 0.05f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
-        public float outerRadiusMult = 1.0f;
-
-        // --- Geometry Fine-Tuning (zero-rebuild transform updates) ---
+        [UI_ChooseOption(options = new[] { "All" }, display = new[] { "All Rings (Global)" }, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public string offsetEditScope = "All";
 
         [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Spacing Mult",
+            guiFormat = "F2", guiUnits = "x",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
         [UI_FloatRange(minValue = 0.65f, maxValue = 2.50f, stepIncrement = 0.02f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
         public float spacingMult = 1.0f;
 
-        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Rotation",
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Cluster Rotation",
+            guiFormat = "F0", guiUnits = "°",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
         [UI_FloatRange(minValue = -180f, maxValue = 180f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
         public float rotationDeg = 0f;
 
         [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Vertical Offset",
+            guiFormat = "F2", guiUnits = "m",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
         [UI_FloatRange(minValue = -1.50f, maxValue = 1.50f, stepIncrement = 0.02f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
         public float verticalOffset = 0f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Nozzle Spin",
+            guiFormat = "F0", guiUnits = "°",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = -180f, maxValue = 180f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float engineSpinDeg = 0f;
+
+        // Per-Ring Center offsets
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Center Radius",
+            guiFormat = "F2", guiUnits = "x",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = 0.40f, maxValue = 2.50f, stepIncrement = 0.02f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float centerRadiusMult = 1.0f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Center Ring Rot.",
+            guiFormat = "F0", guiUnits = "°",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = -180f, maxValue = 180f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float centerRotationDeg = 0f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Center Vert. Offset",
+            guiFormat = "F2", guiUnits = "m",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = -1.50f, maxValue = 1.50f, stepIncrement = 0.02f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float centerVerticalOffset = 0f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Center Nozzle Spin",
+            guiFormat = "F0", guiUnits = "°",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = -180f, maxValue = 180f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float centerNozzleSpinDeg = 0f;
+
+        // Per-Ring Inner offsets (reuses persisted innerRadiusMult)
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Inner Ring Radius",
+            guiFormat = "F2", guiUnits = "x",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = 0.40f, maxValue = 2.50f, stepIncrement = 0.02f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float innerRadiusMult = 1.0f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Inner Ring Rot.",
+            guiFormat = "F0", guiUnits = "°",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = -180f, maxValue = 180f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float innerRotationDeg = 0f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Inner Vert. Offset",
+            guiFormat = "F2", guiUnits = "m",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = -1.50f, maxValue = 1.50f, stepIncrement = 0.02f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float innerVerticalOffset = 0f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Inner Nozzle Spin",
+            guiFormat = "F0", guiUnits = "°",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = -180f, maxValue = 180f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float innerNozzleSpinDeg = 0f;
+
+        // Per-Ring Outer offsets (reuses persisted outerRadiusMult)
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Outer Ring Radius",
+            guiFormat = "F2", guiUnits = "x",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = 0.40f, maxValue = 2.50f, stepIncrement = 0.02f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float outerRadiusMult = 1.0f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Outer Ring Rot.",
+            guiFormat = "F0", guiUnits = "°",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = -180f, maxValue = 180f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float outerRotationDeg = 0f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Outer Vert. Offset",
+            guiFormat = "F2", guiUnits = "m",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = -1.50f, maxValue = 1.50f, stepIncrement = 0.02f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float outerVerticalOffset = 0f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Outer Nozzle Spin",
+            guiFormat = "F0", guiUnits = "°",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = -180f, maxValue = 180f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float outerNozzleSpinDeg = 0f;
 
         [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Nozzle Orientation",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
@@ -187,6 +266,7 @@ namespace BestPartIsNoPart
         private int _groupCenterCount = 1;
         private int _groupInnerCount = 0;
         private int _groupOuterCount = 0;
+        private bool _centerHasRadialSpan;
         private int _activeEngineCount = 1;
 
         private bool _hasGimbal;
@@ -206,6 +286,31 @@ namespace BestPartIsNoPart
         #endregion
 
         #region KSP Events & Action Groups
+
+        [KSPEvent(guiActive = false, guiActiveEditor = false, guiName = "Reset Per-Ring Offsets",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        public void ResetRingOffsetsEvent()
+        {
+            ApplyToSelfAndSymmetry(m =>
+            {
+                m.centerRadiusMult = 1.0f;
+                m.centerRotationDeg = 0f;
+                m.centerVerticalOffset = 0f;
+                m.centerNozzleSpinDeg = 0f;
+                m.innerRadiusMult = 1.0f;
+                m.innerRotationDeg = 0f;
+                m.innerVerticalOffset = 0f;
+                m.innerNozzleSpinDeg = 0f;
+                m.outerRadiusMult = 1.0f;
+                m.outerRotationDeg = 0f;
+                m.outerVerticalOffset = 0f;
+                m.outerNozzleSpinDeg = 0f;
+                m.RepositionSlotsOnly();
+                if (m.diffThrustEnabled)
+                    m.EvaluateEditorAxisCoverageAndGimbal();
+            });
+            NotifyShipOrVesselChanged();
+        }
 
         [KSPEvent(guiActive = false, guiActiveEditor = false, guiName = "Step Down Active Rings",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
@@ -816,7 +921,7 @@ namespace BestPartIsNoPart
                     c = 1;
                     centerRingCount = 1f;
                 }
-                _layoutSlots = ClusterLayoutCatalog.BuildCustomMultiRing(c, i, o, innerRadiusMult, outerRadiusMult);
+                _layoutSlots = ClusterLayoutCatalog.BuildCustomMultiRing(c, i, o, 1f, 1f);
             }
             else
             {
@@ -826,11 +931,16 @@ namespace BestPartIsNoPart
             }
 
             int gc = 0, gi = 0, go = 0;
+            bool centerSpan = false;
             for (int k = 0; k < _layoutSlots.Length; k++)
             {
-                switch (_layoutSlots[k].Group)
+                ClusterSlot sl = _layoutSlots[k];
+                switch (sl.Group)
                 {
-                    case EngineRingGroup.Center: gc++; break;
+                    case EngineRingGroup.Center:
+                        gc++;
+                        if (sl.X * sl.X + sl.Z * sl.Z > 0.0001f) centerSpan = true;
+                        break;
                     case EngineRingGroup.Inner: gi++; break;
                     case EngineRingGroup.Outer: go++; break;
                 }
@@ -838,6 +948,7 @@ namespace BestPartIsNoPart
             _groupCenterCount = gc;
             _groupInnerCount = gi;
             _groupOuterCount = go;
+            _centerHasRadialSpan = centerSpan;
 
             // If layout has only 1 populated group, ensure that group is always active
             if (CountPopulatedGroups() <= 1)
@@ -930,8 +1041,7 @@ namespace BestPartIsNoPart
             {
                 EnsureAutoDiameterMeasured();
                 _slotRoots = ClusterGeometryBuilder.RebuildSlots(part, modelRoot, n);
-                ClusterGeometryBuilder.PositionSlots(
-                    _slotRoots, _layoutSlots, _autoDiameter, spacingMult, rotationDeg, verticalOffset, radialYaw, _slotLocalXZ);
+                PositionSlotsWithRingOffsets();
 
                 ClusterGeometryBuilder.ApplyColliderOptimization(_slotRoots, _layoutSlots, optimizeColliders);
                 _adapters.ApplyShroudState(part, modelRoot, _shroudNames, suppress: true);
@@ -968,8 +1078,18 @@ namespace BestPartIsNoPart
         {
             if (TotalEngineCount <= 1 || _slotRoots == null) return;
             EnsureAutoDiameterMeasured();
+            PositionSlotsWithRingOffsets();
+        }
+
+        private void PositionSlotsWithRingOffsets()
+        {
+            var cOff = new RingTransformOffset(centerRadiusMult, centerRotationDeg, centerVerticalOffset, centerNozzleSpinDeg);
+            var iOff = new RingTransformOffset(innerRadiusMult, innerRotationDeg, innerVerticalOffset, innerNozzleSpinDeg);
+            var oOff = new RingTransformOffset(outerRadiusMult, outerRotationDeg, outerVerticalOffset, outerNozzleSpinDeg);
             ClusterGeometryBuilder.PositionSlots(
-                _slotRoots, _layoutSlots, _autoDiameter, spacingMult, rotationDeg, verticalOffset, radialYaw, _slotLocalXZ);
+                _slotRoots, _layoutSlots, _autoDiameter,
+                spacingMult, rotationDeg, verticalOffset, engineSpinDeg, radialYaw,
+                cOff, iOff, oOff, _slotLocalXZ);
         }
 
         private void ApplyRingStates(bool updateUI)
@@ -1053,11 +1173,23 @@ namespace BestPartIsNoPart
             HookEditorField(nameof(centerRingCount), OnCustomCountChanged);
             HookEditorField(nameof(innerRingCount), OnCustomCountChanged);
             HookEditorField(nameof(outerRingCount), OnCustomCountChanged);
-            HookEditorField(nameof(innerRadiusMult), OnCustomRadiusChanged);
-            HookEditorField(nameof(outerRadiusMult), OnCustomRadiusChanged);
+            HookEditorField(nameof(offsetEditScope), OnOffsetEditScopeChanged);
             HookEditorField(nameof(spacingMult), OnTransformSliderChanged);
             HookEditorField(nameof(rotationDeg), OnTransformSliderChanged);
             HookEditorField(nameof(verticalOffset), OnTransformSliderChanged);
+            HookEditorField(nameof(engineSpinDeg), OnTransformSliderChanged);
+            HookEditorField(nameof(centerRadiusMult), OnTransformSliderChanged);
+            HookEditorField(nameof(centerRotationDeg), OnTransformSliderChanged);
+            HookEditorField(nameof(centerVerticalOffset), OnTransformSliderChanged);
+            HookEditorField(nameof(centerNozzleSpinDeg), OnTransformSliderChanged);
+            HookEditorField(nameof(innerRadiusMult), OnTransformSliderChanged);
+            HookEditorField(nameof(innerRotationDeg), OnTransformSliderChanged);
+            HookEditorField(nameof(innerVerticalOffset), OnTransformSliderChanged);
+            HookEditorField(nameof(innerNozzleSpinDeg), OnTransformSliderChanged);
+            HookEditorField(nameof(outerRadiusMult), OnTransformSliderChanged);
+            HookEditorField(nameof(outerRotationDeg), OnTransformSliderChanged);
+            HookEditorField(nameof(outerVerticalOffset), OnTransformSliderChanged);
+            HookEditorField(nameof(outerNozzleSpinDeg), OnTransformSliderChanged);
             HookEditorField(nameof(radialYaw), OnTransformSliderChanged);
             HookEditorField(nameof(optimizeLights), OnOptimizeLightsChanged);
             HookEditorField(nameof(optimizeColliders), OnOptimizeCollidersChanged);
@@ -1101,17 +1233,52 @@ namespace BestPartIsNoPart
             SetFieldVisibility(nameof(layoutPresetId), !customRingMode, false);
             SetFieldVisibility(nameof(clusterStatusDisplay), isCluster, isCluster);
 
-            // Custom ring controls (Editor only)
+            // Custom ring counts (Editor only)
             SetFieldVisibility(nameof(centerRingCount), customRingMode, false);
             SetFieldVisibility(nameof(innerRingCount), customRingMode, false);
             SetFieldVisibility(nameof(outerRingCount), customRingMode, false);
-            SetFieldVisibility(nameof(innerRadiusMult), customRingMode && Mathf.RoundToInt(innerRingCount) > 0, false);
-            SetFieldVisibility(nameof(outerRadiusMult), customRingMode && Mathf.RoundToInt(outerRingCount) > 0, false);
 
-            // Geometry & optimization controls (Editor only, hidden when Single)
-            SetFieldVisibility(nameof(spacingMult), isCluster, false);
-            SetFieldVisibility(nameof(rotationDeg), isCluster, false);
-            SetFieldVisibility(nameof(verticalOffset), isCluster, false);
+            // Per-ring offset editor scope selector (shown whenever >= 2 populated rings exist)
+            SyncOffsetScopeChoices(hasMultiRing);
+            SetFieldVisibility(nameof(offsetEditScope), hasMultiRing, false);
+
+            bool editAll = isCluster && (!hasMultiRing || string.Equals(offsetEditScope, "All", StringComparison.Ordinal));
+            bool editCenter = hasMultiRing && _groupCenterCount > 0 && string.Equals(offsetEditScope, "Center", StringComparison.Ordinal);
+            bool editInner = hasMultiRing && _groupInnerCount > 0 && string.Equals(offsetEditScope, "Inner", StringComparison.Ordinal);
+            bool editOuter = hasMultiRing && _groupOuterCount > 0 && string.Equals(offsetEditScope, "Outer", StringComparison.Ordinal);
+
+            // Global geometry controls
+            SetFieldVisibility(nameof(spacingMult), editAll, false);
+            SetFieldVisibility(nameof(rotationDeg), editAll, false);
+            SetFieldVisibility(nameof(verticalOffset), editAll, false);
+            SetFieldVisibility(nameof(engineSpinDeg), editAll, false);
+
+            // Per-ring Center controls
+            SetFieldVisibility(nameof(centerRadiusMult), editCenter && _centerHasRadialSpan, false);
+            SetFieldVisibility(nameof(centerRotationDeg), editCenter && _centerHasRadialSpan, false);
+            SetFieldVisibility(nameof(centerVerticalOffset), editCenter, false);
+            SetFieldVisibility(nameof(centerNozzleSpinDeg), editCenter, false);
+
+            // Per-ring Inner controls
+            SetFieldVisibility(nameof(innerRadiusMult), editInner, false);
+            SetFieldVisibility(nameof(innerRotationDeg), editInner, false);
+            SetFieldVisibility(nameof(innerVerticalOffset), editInner, false);
+            SetFieldVisibility(nameof(innerNozzleSpinDeg), editInner, false);
+
+            // Per-ring Outer controls
+            SetFieldVisibility(nameof(outerRadiusMult), editOuter, false);
+            SetFieldVisibility(nameof(outerRotationDeg), editOuter, false);
+            SetFieldVisibility(nameof(outerVerticalOffset), editOuter, false);
+            SetFieldVisibility(nameof(outerNozzleSpinDeg), editOuter, false);
+
+            BaseEvent resetRingEvt = Events[nameof(ResetRingOffsetsEvent)];
+            if (resetRingEvt != null)
+            {
+                resetRingEvt.guiActiveEditor = hasMultiRing && !editAll;
+                resetRingEvt.guiActive = false;
+            }
+
+            // Orientation & optimization controls (Editor only, hidden when Single)
             SetFieldVisibility(nameof(radialYaw), isCluster, false);
             SetFieldVisibility(nameof(optimizeLights), n > 4, false);
             SetFieldVisibility(nameof(optimizeColliders), n > 8, false);
@@ -1216,19 +1383,51 @@ namespace BestPartIsNoPart
             NotifyShipOrVesselChanged();
         }
 
-        private void OnCustomRadiusChanged(BaseField field, object oldValue)
+        private void SyncOffsetScopeChoices(bool hasMultiRing)
+        {
+            if (!hasMultiRing)
+            {
+                offsetEditScope = "All";
+                return;
+            }
+
+            var opts = new List<string>(4) { "All" };
+            var disps = new List<string>(4) { "All Rings (Global)" };
+            if (_groupCenterCount > 0)
+            {
+                opts.Add("Center");
+                disps.Add($"Center ({_groupCenterCount})");
+            }
+            if (_groupInnerCount > 0)
+            {
+                opts.Add("Inner");
+                disps.Add($"Inner ({_groupInnerCount})");
+            }
+            if (_groupOuterCount > 0)
+            {
+                opts.Add("Outer");
+                disps.Add($"Outer ({_groupOuterCount})");
+            }
+
+            if (!opts.Contains(offsetEditScope))
+                offsetEditScope = "All";
+
+            if (Fields[nameof(offsetEditScope)]?.uiControlEditor is UI_ChooseOption opt)
+            {
+                opt.options = opts.ToArray();
+                opt.display = disps.ToArray();
+            }
+        }
+
+        private void OnOffsetEditScopeChanged(BaseField field, object oldValue)
         {
             if (_suppressCallbacks) return;
-            float ir = innerRadiusMult;
-            float orr = outerRadiusMult;
+            string scope = offsetEditScope;
             ApplyToSelfAndSymmetry(m =>
             {
-                m.innerRadiusMult = ir;
-                m.outerRadiusMult = orr;
-                m.ResolveLayoutSlotsInMemory();
-                m.RepositionSlotsOnly();
+                m.offsetEditScope = scope;
+                m.UpdatePawVisibility(refreshWindow: true);
             });
-            NotifyShipOrVesselChanged();
         }
 
         private void OnTransformSliderChanged(BaseField field, object oldValue)
@@ -1237,13 +1436,47 @@ namespace BestPartIsNoPart
             float sp = spacingMult;
             float rot = rotationDeg;
             float vo = verticalOffset;
+            float spin = engineSpinDeg;
             bool ry = radialYaw;
+
+            float cr = centerRadiusMult;
+            float crot = centerRotationDeg;
+            float cv = centerVerticalOffset;
+            float cs = centerNozzleSpinDeg;
+
+            float ir = innerRadiusMult;
+            float irot = innerRotationDeg;
+            float iv = innerVerticalOffset;
+            float ispin = innerNozzleSpinDeg;
+
+            float orr = outerRadiusMult;
+            float orot = outerRotationDeg;
+            float ov = outerVerticalOffset;
+            float ospin = outerNozzleSpinDeg;
+
             ApplyToSelfAndSymmetry(m =>
             {
                 m.spacingMult = sp;
                 m.rotationDeg = rot;
                 m.verticalOffset = vo;
+                m.engineSpinDeg = spin;
                 m.radialYaw = ry;
+
+                m.centerRadiusMult = cr;
+                m.centerRotationDeg = crot;
+                m.centerVerticalOffset = cv;
+                m.centerNozzleSpinDeg = cs;
+
+                m.innerRadiusMult = ir;
+                m.innerRotationDeg = irot;
+                m.innerVerticalOffset = iv;
+                m.innerNozzleSpinDeg = ispin;
+
+                m.outerRadiusMult = orr;
+                m.outerRotationDeg = orot;
+                m.outerVerticalOffset = ov;
+                m.outerNozzleSpinDeg = ospin;
+
                 m.RepositionSlotsOnly();
                 if (m.diffThrustEnabled)
                     m.EvaluateEditorAxisCoverageAndGimbal();

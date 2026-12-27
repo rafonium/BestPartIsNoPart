@@ -310,6 +310,7 @@ namespace BestPartIsNoPart
 
         /// <summary>
         /// Ultra-fast transform-only positioning pass (zero allocations, zero Instantiate/Destroy).
+        /// Applies global offsets plus independent per-ring radius, orbital rotation, vertical height, and in-place nozzle spin.
         /// </summary>
         public static void PositionSlots(
             Transform[] slotRoots,
@@ -318,15 +319,16 @@ namespace BestPartIsNoPart
             float spacingMult,
             float rotationDeg,
             float verticalOffset,
+            float engineSpinDeg,
             bool radialYaw,
+            RingTransformOffset centerOff,
+            RingTransformOffset innerOff,
+            RingTransformOffset outerOff,
             Vector2[] outLocalXZ)
         {
             if (slotRoots == null || layoutSlots == null) return;
             int count = Mathf.Min(slotRoots.Length, layoutSlots.Length);
-            float scale = autoDiameter * spacingMult;
-            float globalRad = rotationDeg * Mathf.Deg2Rad;
-            float cosG = Mathf.Cos(globalRad);
-            float sinG = Mathf.Sin(globalRad);
+            float baseScale = autoDiameter * spacingMult;
 
             for (int i = 0; i < count; i++)
             {
@@ -334,18 +336,35 @@ namespace BestPartIsNoPart
                 if (tf == null) continue;
 
                 ClusterSlot s = layoutSlots[i];
+                RingTransformOffset ro;
+                switch (s.Group)
+                {
+                    case EngineRingGroup.Center: ro = centerOff; break;
+                    case EngineRingGroup.Inner: ro = innerOff; break;
+                    default: ro = outerOff; break;
+                }
+
+                float scale = baseScale * Mathf.Clamp(ro.RadiusMult, 0.25f, 3.0f);
                 float ux = s.X * scale;
                 float uz = s.Z * scale;
 
-                // Rotate cluster coordinate around Y axis by global rotationDeg
-                float rx = ux * cosG + uz * sinG;
-                float rz = -ux * sinG + uz * cosG;
+                // Rotate ring slot coordinate around Y axis by (global rotation + per-ring orbital rotation)
+                float totalOrbitalDeg = rotationDeg + ro.RotationDeg;
+                float rad = totalOrbitalDeg * Mathf.Deg2Rad;
+                float cosR = Mathf.Cos(rad);
+                float sinR = Mathf.Sin(rad);
 
-                tf.localPosition = new Vector3(rx, verticalOffset, rz);
+                float rx = ux * cosR + uz * sinR;
+                float rz = -ux * sinR + uz * cosR;
+                float ry = verticalOffset + ro.VerticalOffset;
 
+                tf.localPosition = new Vector3(rx, ry, rz);
+
+                // In-place nozzle orientation: Radial tracks orbital angle + spin; Uniform keeps global heading + spin
+                float totalSpinDeg = engineSpinDeg + ro.NozzleSpinDeg;
                 float yaw = radialYaw
-                    ? (s.BaseRotationDeg + rotationDeg * s.RotationDir)
-                    : rotationDeg;
+                    ? (s.BaseRotationDeg + totalOrbitalDeg * s.RotationDir + totalSpinDeg)
+                    : (rotationDeg + totalSpinDeg);
                 tf.localRotation = Quaternion.AngleAxis(yaw, Vector3.up);
                 tf.localScale = Vector3.one;
 

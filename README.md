@@ -5,7 +5,7 @@
 ### *"The best part is no part."* — Slash your KSP 1.12.5 part count by 50–85% without sacrificing a single nozzle, tank, RCS thruster, or spotlight.
 
 [![KSP Version](https://img.shields.io/badge/KSP-1.12.5-1E90FF?style=for-the-badge)](https://www.kerbalspaceprogram.com/)
-[![Release](https://img.shields.io/badge/Version-2.4.0-00C853?style=for-the-badge)](https://github.com/rafifgpt21-ai/bpnp/releases)
+[![Release](https://img.shields.io/badge/Version-2.5.0-00C853?style=for-the-badge)](https://github.com/rafifgpt21-ai/bpnp/releases)
 [![Flight Overhead](https://img.shields.io/badge/Flight_CPU-0.000_ms_Passive-00B8D4?style=for-the-badge)](#performance-engineering)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge)](LICENSE)
 
@@ -146,6 +146,17 @@ BestPartIsNoPart has **zero hard dependencies on optional mods** (all third-part
 ---
 
 ## Changelog
+
+### v2.5.0 — Per-Ring Cluster Offsets, In-Place Nozzle Spin, Expanded Inline Presets & Combined Radial+Linear Deployable Arrays
+* **Added In-Place Engine Orientation Control (`Nozzle Spin`, `-180°..+180°`) in `ModuleBPNPEngineCluster`:**
+  * Rotates every nozzle in place around its own Y axis independently of orbital cluster position — ideal for aiming asymmetric turbopump exhausts, gas generator pipes, or verniers inward, outward, or tangentially (available both globally and per ring).
+* **Added Independent Per-Ring Offset Controls (`Edit Offsets For: All / Center / Inner / Outer`) in `ModuleBPNPEngineCluster`:**
+  * Clean PAW scope selector lets you independently fine-tune **Radius Mult**, **Ring Rotation**, **Vertical Offset**, and **Nozzle Spin** for `Center`, `Inner`, and `Outer` rings without shifting other rings — works across both **Presets** and **Custom Rings**, with a one-click **`Reset Per-Ring Offsets`** button and zero-rebuild transform updates.
+* **Expanded Inline, Shuttle & Multi-Row Engine Cluster Presets (+15 layouts in `ClusterLayoutCatalog`):**
+  * Added single-row inline layouts **`Inline 3 (1+2)`**, **`Inline 4 (2+2)`**, **`Inline 5 (1+2+2)`**, **`Inline 6 (2+2+2)`**, **`Inline 7 (1+2+4)`**, **`Inline 8 (2+2+4)`**, and **`Inline 10 (2+4+4)`**; **`Shuttle Tri 1+2 (3)`**; twin-row layouts **`Inline 2x2 Box (4)`**, **`Inline 2x3 (6)`**, **`Inline 2x4 (8)`**, **`Inline 2x5 (10)`**, **`Inline 2x6 (12)`**; and rectangular grids **`Grid 3x4 (12)`** and **`Grid 3x5 (15)`** — all grouped symmetrically for independent shutdown, per-ring offsets, and Differential Thrust Steering.
+* **Added Combined Linear + Radial Cylindrical Grid Arrays in 1 Part (`ModuleBPNPDeployableArray`):**
+  * Unified **`Linear Count` (`1–8`)** and **`Radial Count` (`1–8`)** sliders let a single solar panel, deployable radiator, or deployable antenna form a pure Linear line, pure Radial ring, Mirrored Pair (`Radial = 2`), or full **2D Radial × Linear grid (up to 64 panels in 1 part!)** with optional **`Row Stagger` (`Aligned` / `Staggered`)** to reduce self-shadowing.
+  * Added zero-GC `_slotOrientLeader` tracking optimization (computes at most `RadialCount` trig updates per frame even for 64 panels) and automatic seamless `OnLoad` migration for existing `v2.3.x`/`v2.4.0` `.craft` and save files.
 
 ### v2.4.0 — Mesh Baking Everywhere, Crewed Hab Weld Anchors, Deployable Antenna Arrays & 1-Click Craft Optimizer
 * **Added Flight Static Mesh Baking (`BPNPStaticMeshBaker`) to `ModuleBPNPSymmetryMerge` & `ModuleBPNPRcsArray`:**

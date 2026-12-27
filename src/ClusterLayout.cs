@@ -15,6 +15,27 @@ namespace BestPartIsNoPart
     }
 
     /// <summary>
+    /// Per-ring transform fine-tuning offsets (radius scale, orbital rotation, vertical height, and local in-place nozzle spin).
+    /// </summary>
+    public struct RingTransformOffset
+    {
+        public float RadiusMult;
+        public float RotationDeg;
+        public float VerticalOffset;
+        public float NozzleSpinDeg;
+
+        public static RingTransformOffset Identity => new RingTransformOffset(1f, 0f, 0f, 0f);
+
+        public RingTransformOffset(float radiusMult, float rotationDeg, float verticalOffset, float nozzleSpinDeg)
+        {
+            RadiusMult = radiusMult;
+            RotationDeg = rotationDeg;
+            VerticalOffset = verticalOffset;
+            NozzleSpinDeg = nozzleSpinDeg;
+        }
+    }
+
+    /// <summary>
     /// Normalized local-space definition for one engine instance in a cluster.
     /// X and Z are expressed in multiples of the engine's auto-measured diameter.
     /// </summary>
@@ -143,6 +164,59 @@ namespace BestPartIsNoPart
             list.Add(new ClusterLayoutPreset("Quad", "Quad (4)",
                 BuildCustomMultiRing(0, 0, 4, 1f, 1f)));
 
+            // --- Inline, Shuttle & Twin-Row / Rectangular Clusters ---
+            list.Add(new ClusterLayoutPreset("Shuttle_1_2", "Shuttle Tri 1+2 (3)",
+                BuildShuttleTriangle()));
+
+            list.Add(new ClusterLayoutPreset("Inline_3", "Inline 3 (1+2)",
+                BuildInlineRow(3)));
+
+            list.Add(new ClusterLayoutPreset("Inline_4", "Inline 4 (2+2)",
+                BuildInlineRow(4)));
+
+            list.Add(new ClusterLayoutPreset("Inline_5", "Inline 5 (1+2+2)",
+                BuildInlineRow(5)));
+
+            list.Add(new ClusterLayoutPreset("Inline_6", "Inline 6 (2+2+2)",
+                BuildInlineRow(6)));
+
+            list.Add(new ClusterLayoutPreset("Inline_7", "Inline 7 (1+2+4)",
+                BuildInlineRow(7)));
+
+            list.Add(new ClusterLayoutPreset("Inline_8", "Inline 8 (2+2+4)",
+                BuildInlineRow(8)));
+
+            list.Add(new ClusterLayoutPreset("Inline_10", "Inline 10 (2+4+4)",
+                BuildInlineRow(10)));
+
+            list.Add(new ClusterLayoutPreset("Inline_2x2", "Inline 2x2 Box (4)",
+                BuildInlineRows(2, 2)));
+
+            list.Add(new ClusterLayoutPreset("Inline_2x3", "Inline 2x3 Twin-Row (6)",
+                BuildInlineRows(3, 2)));
+
+            list.Add(new ClusterLayoutPreset("Inline_2x4", "Inline 2x4 Twin-Row (8)",
+                BuildInlineRows(4, 2)));
+
+            list.Add(new ClusterLayoutPreset("Inline_2x5", "Inline 2x5 Twin-Row (10)",
+                BuildInlineRows(5, 2)));
+
+            list.Add(new ClusterLayoutPreset("Inline_2x6", "Inline 2x6 Twin-Row (12)",
+                BuildInlineRows(6, 2)));
+
+            list.Add(new ClusterLayoutPreset("Grid_3x3", "Grid 3x3 (9)",
+                BuildGrid(3, 3)));
+
+            list.Add(new ClusterLayoutPreset("Grid_3x4", "Grid 3x4 (12)",
+                BuildGrid(4, 3)));
+
+            list.Add(new ClusterLayoutPreset("Grid_3x5", "Grid 3x5 (15)",
+                BuildGrid(5, 3)));
+
+            list.Add(new ClusterLayoutPreset("Grid_4x4", "Grid 4x4 (16)",
+                BuildGrid(4, 4)));
+
+            // --- Medium & Classic Ring Clusters ---
             list.Add(new ClusterLayoutPreset("Five_1_4", "Five 1+4 (Saturn V)",
                 BuildCustomMultiRing(1, 0, 4, 1f, 1f)));
 
@@ -161,9 +235,6 @@ namespace BestPartIsNoPart
             list.Add(new ClusterLayoutPreset("Nine_1_2_6", "Nine 1+2+6",
                 BuildCustomMultiRing(1, 2, 6, 1f, 1f)));
 
-            list.Add(new ClusterLayoutPreset("Grid_3x3", "Grid 3x3 (9)",
-                BuildGrid(3, 3)));
-
             list.Add(new ClusterLayoutPreset("Ten_3_7", "Ten 3+7",
                 BuildCustomMultiRing(3, 0, 7, 1f, 1f)));
 
@@ -172,9 +243,6 @@ namespace BestPartIsNoPart
 
             list.Add(new ClusterLayoutPreset("Thirteen_1_4_8", "Thirteen 1+4+8",
                 BuildCustomMultiRing(1, 4, 8, 1f, 1f)));
-
-            list.Add(new ClusterLayoutPreset("Grid_4x4", "Grid 4x4 (16)",
-                BuildGrid(4, 4)));
 
             // --- Heavy & Super Heavy multi-ring clusters (Starship / N1 / Hex) ---
             list.Add(new ClusterLayoutPreset("Nineteen_1_6_12", "Nineteen 1+6+12 (Hex-2)",
@@ -335,6 +403,115 @@ namespace BestPartIsNoPart
                 float z = Mathf.Cos(rad) * radius;
                 dst[writeIdx++] = new ClusterSlot(x, z, angleDeg, group);
             }
+        }
+
+        private static ClusterSlot[] BuildShuttleTriangle()
+        {
+            // Equilateral triangle centered on CoM: 1 top apex (Center) + 2 lower side engines (Outer)
+            float r = MinPolygonRadius(3);
+            float lowerZ = -r * 0.5f;
+            float halfX = BaseClearance * 0.5f;
+            return new[]
+            {
+                new ClusterSlot(0f, r, 0f, EngineRingGroup.Center),
+                new ClusterSlot(-halfX, lowerZ, -120f, EngineRingGroup.Outer),
+                new ClusterSlot(halfX, lowerZ, 120f, EngineRingGroup.Outer)
+            };
+        }
+
+        private static ClusterSlot[] BuildInlineRow(int count)
+        {
+            var slots = new ClusterSlot[count];
+            float half = (count - 1) * 0.5f;
+            // Assign ring groups by symmetrical distance from center for independent shutdown & per-ring offsets:
+            //   3 -> 1C + 2O
+            //   4 -> 2I + 2O
+            //   5 -> 1C + 2I + 2O
+            //   6 -> 2C + 2I + 2O
+            //   7 -> 1C + 2I + 4O
+            //   8 -> 2C + 2I + 4O
+            //  10 -> 2C + 4I + 4O
+            for (int i = 0; i < count; i++)
+            {
+                float offsetIdx = i - half;
+                float absDist = Mathf.Abs(offsetIdx);
+                float gx = offsetIdx * BaseClearance;
+                EngineRingGroup grp;
+                if (count == 3)
+                {
+                    grp = absDist < 0.25f ? EngineRingGroup.Center : EngineRingGroup.Outer;
+                }
+                else if (count == 4)
+                {
+                    grp = absDist < 1.0f ? EngineRingGroup.Inner : EngineRingGroup.Outer;
+                }
+                else if (count <= 6)
+                {
+                    if (absDist < 0.75f) grp = EngineRingGroup.Center;
+                    else if (absDist < 1.75f) grp = EngineRingGroup.Inner;
+                    else grp = EngineRingGroup.Outer;
+                }
+                else if (count <= 8)
+                {
+                    if (absDist < 0.75f) grp = EngineRingGroup.Center;
+                    else if (absDist < 1.75f) grp = EngineRingGroup.Inner;
+                    else grp = EngineRingGroup.Outer;
+                }
+                else
+                {
+                    if (absDist < 0.75f) grp = EngineRingGroup.Center;
+                    else if (absDist < 2.75f) grp = EngineRingGroup.Inner;
+                    else grp = EngineRingGroup.Outer;
+                }
+
+                float yaw = absDist < 0.001f ? 0f : (gx >= 0f ? 90f : -90f);
+                slots[i] = new ClusterSlot(gx, 0f, yaw, grp);
+            }
+            return slots;
+        }
+
+        private static ClusterSlot[] BuildInlineRows(int cols, int rows)
+        {
+            var slots = new ClusterSlot[cols * rows];
+            float halfX = (cols - 1) * 0.5f;
+            float halfZ = (rows - 1) * 0.5f;
+            int idx = 0;
+            for (int r = 0; r < rows; r++)
+            {
+                float gz = (r - halfZ) * BaseClearance;
+                for (int c = 0; c < cols; c++)
+                {
+                    float offsetX = c - halfX;
+                    float absX = Mathf.Abs(offsetX);
+                    float gx = offsetX * BaseClearance;
+
+                    EngineRingGroup grp;
+                    if (cols <= 2)
+                    {
+                        grp = EngineRingGroup.Outer;
+                    }
+                    else if (cols == 3)
+                    {
+                        grp = absX < 0.25f ? EngineRingGroup.Center : EngineRingGroup.Outer;
+                    }
+                    else if (cols == 4)
+                    {
+                        grp = absX < 1.0f ? EngineRingGroup.Inner : EngineRingGroup.Outer;
+                    }
+                    else
+                    {
+                        if (absX < 0.75f) grp = EngineRingGroup.Center;
+                        else if (absX < 1.75f) grp = EngineRingGroup.Inner;
+                        else grp = EngineRingGroup.Outer;
+                    }
+
+                    float yaw = (Mathf.Abs(gx) < 0.001f && Mathf.Abs(gz) < 0.001f)
+                        ? 0f
+                        : Mathf.Atan2(gx, gz) * Mathf.Rad2Deg;
+                    slots[idx++] = new ClusterSlot(gx, gz, yaw, grp);
+                }
+            }
+            return slots;
         }
 
         private static ClusterSlot[] BuildGrid(int cols, int rows)

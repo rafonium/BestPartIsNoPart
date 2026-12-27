@@ -66,36 +66,33 @@ namespace BestPartIsNoPart
         private const float PivotAngleEpsilonDeg = 0.15f;
         private const float MaxOcclusionRayDist = 10000f;
 
-        private static readonly string[] ModeOptions = { "Linear", "Radial" };
-        private static readonly string[] ModeDisplays = { "Linear Line", "Radial Ring" };
         private static readonly string[] AxisOptions = { "Auto", "ParentY", "ParentX", "ParentZ" };
         private static readonly string[] AxisDisplays = { "Auto (Parent Y)", "Parent Y", "Parent X", "Parent Z" };
 
         #region Persistent Fields
 
-        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = true, guiName = "Panel Count",
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = true, guiName = "Linear Count",
             guiFormat = "F0",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
         [UI_FloatRange(minValue = 1f, maxValue = 8f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
         public float panelCount = 1f;
 
-        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Array Mode",
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = true, guiName = "Radial Count",
+            guiFormat = "F0",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
-        [UI_ChooseOption(options = new[] { "Linear", "Radial" },
-            display = new[] { "Linear Line", "Radial Ring" },
-            scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
-        public string arrayModeOpt = "Linear";
+        [UI_FloatRange(minValue = 1f, maxValue = 8f, stepIncrement = 1f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public float radialCount = 1f;
 
-        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Spacing",
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Linear Spacing",
             guiUnits = "m", guiFormat = "F2",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
         [UI_FloatRange(minValue = 0.2f, maxValue = 30f, stepIncrement = 0.05f, scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
         public float spacing = 2.0f;
 
-        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Mirrored Pair",
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Row Stagger",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
-        [UI_Toggle(disabledText = "Single Side", enabledText = "Both Sides", scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
-        public bool mirroredPair = false;
+        [UI_Toggle(disabledText = "Aligned", enabledText = "Staggered", scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public bool rowStagger = false;
 
         [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Axis",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
@@ -171,7 +168,12 @@ namespace BestPartIsNoPart
 
         // Slot geometry & per-clone cached animation/pivot/raycast bindings (flat arrays -> zero GC)
         private Transform[] _slotRoots;
-        private bool[] _slotSameOrientation;
+        // Per-slot orientation leader index for O(RadialCount) pivot tracking:
+        //   0  -> same orientation as Slot 0 (copy _primaryPivot.localRotation)
+        //  -1  -> rotated orientation group leader (computes Atan2 once per frame)
+        //  >0  -> same orientation as earlier leader slot k (copy _clonePivots[k].localRotation)
+        private int[] _slotOrientLeader;
+        private readonly int[] _orientLeaderScratch = new int[16];
         private bool _hasRotatedSlots;
         private Animation _primaryAnim;
         private AnimationState _primaryAnimState;
@@ -200,14 +202,39 @@ namespace BestPartIsNoPart
         private bool _suppressCallbacks;
         private bool _editorEventHooked;
 
-        public int BasePanelCount => Mathf.Clamp(Mathf.RoundToInt(panelCount), 1, 8);
-        public bool IsRadialMode => string.Equals(arrayModeOpt, "Radial", StringComparison.Ordinal);
-        public bool UseMirroredPair => !IsRadialMode && mirroredPair && BasePanelCount > 1;
-        public int TotalPanelCount => BasePanelCount > 1 ? BasePanelCount * (UseMirroredPair ? 2 : 1) : 1;
+        public int LinearCount => Mathf.Clamp(Mathf.RoundToInt(panelCount), 1, 8);
+        public int RadialCount => Mathf.Clamp(Mathf.RoundToInt(radialCount), 1, 8);
+        public int TotalPanelCount => LinearCount * RadialCount;
 
         #endregion
 
         #region KSP Lifecycle
+
+        public override void OnLoad(ConfigNode node)
+        {
+            base.OnLoad(node);
+            // Seamless v2.3/v2.4 -> v2.5 save migration: legacy crafts saved arrayModeOpt + mirroredPair without radialCount
+            if (node != null && !node.HasValue(nameof(radialCount)) &&
+                (node.HasValue(nameof(panelCount)) || node.HasValue("arrayModeOpt")))
+            {
+                string oldMode = node.GetValue("arrayModeOpt");
+                bool oldMirror = false;
+                if (node.HasValue("mirroredPair"))
+                    bool.TryParse(node.GetValue("mirroredPair"), out oldMirror);
+
+                int oldCount = Mathf.Clamp(Mathf.RoundToInt(panelCount), 1, 8);
+                if (string.Equals(oldMode, "Radial", StringComparison.Ordinal))
+                {
+                    radialCount = oldCount;
+                    panelCount = 1f;
+                }
+                else
+                {
+                    panelCount = oldCount;
+                    radialCount = (oldMirror && oldCount > 1) ? 2f : 1f;
+                }
+            }
+        }
 
         public override void OnStart(StartState state)
         {
@@ -350,12 +377,12 @@ namespace BestPartIsNoPart
 
         public override string GetInfo()
         {
-            return "Configurable Linear Line (1–8x, optional Mirrored Pair) or Radial Ring (2–8x) deployable solar panel, radiator, or antenna array in a single part. Synchronized animation, sun tracking, CommNet power combining, and 2 Hz multi-point occlusion.";
+            return "Configurable Linear (1–8x), Radial Ring (1–8x), or combined Radial + Linear cylindrical grid (up to 64 panels, optional Row Stagger) deployable solar panel, radiator, or antenna array in a single part. Synchronized animation, sun tracking, CommNet power combining, and 2 Hz multi-point occlusion.";
         }
 
         public Callback<Rect> GetDrawModulePanelCallback() => null;
 
-        public string GetPrimaryField() => "<b>Deployable Array:</b> Linear / Mirrored / Radial";
+        public string GetPrimaryField() => "<b>Deployable Array:</b> Linear + Radial (up to 8×8)";
 
         #endregion
 
@@ -651,10 +678,20 @@ namespace BestPartIsNoPart
                 Transform cp = _clonePivots[i];
                 if (cp == null) continue;
 
-                if (_slotSameOrientation != null && i < _slotSameOrientation.Length && _slotSameOrientation[i])
+                int leader = (_slotOrientLeader != null && i < _slotOrientLeader.Length)
+                    ? _slotOrientLeader[i]
+                    : 0;
+
+                if (leader == 0)
                 {
                     if (primMoved)
                         cp.localRotation = primRot;
+                }
+                else if (leader > 0 && leader < i)
+                {
+                    Transform lp = _clonePivots[leader];
+                    if (lp != null)
+                        cp.localRotation = lp.localRotation;
                 }
                 else if (hasTarget)
                 {
@@ -1152,11 +1189,12 @@ namespace BestPartIsNoPart
             if (hasAutoSpacing || part == null) return;
             Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
             if (modelRoot == null) return;
+            Transform measureRoot = modelRoot.Find(SlotPrefix + "0") ?? modelRoot;
 
             Vector3 axisWorld = part.transform.TransformDirection(
                 cachedAxisDirLocal.sqrMagnitude > 1e-6f ? cachedAxisDirLocal.normalized : Vector3.up);
 
-            Renderer[] rends = modelRoot.GetComponentsInChildren<Renderer>(includeInactive: false);
+            Renderer[] rends = measureRoot.GetComponentsInChildren<Renderer>(includeInactive: false);
             float minP = float.MaxValue;
             float maxP = float.MinValue;
             bool any = false;
@@ -1197,7 +1235,7 @@ namespace BestPartIsNoPart
             {
                 BPNPTransformUtils.UnwrapSlots(modelRoot, SlotPrefix);
                 _slotRoots = null;
-                _slotSameOrientation = null;
+                _slotOrientLeader = null;
                 _cloneAnims = null;
                 _cloneAnimStates = null;
                 _clonePivots = null;
@@ -1250,29 +1288,47 @@ namespace BestPartIsNoPart
             if (modelRoot == null) return;
 
             int total = _slotRoots.Length;
-            if (_slotSameOrientation == null || _slotSameOrientation.Length != total)
-                _slotSameOrientation = new bool[total];
+            if (_slotOrientLeader == null || _slotOrientLeader.Length != total)
+                _slotOrientLeader = new int[total];
             _hasRotatedSlots = false;
+
+            for (int k = 0; k < _orientLeaderScratch.Length; k++)
+                _orientLeaderScratch[k] = -1;
 
             Vector3 axisDir = cachedAxisDirLocal.sqrMagnitude > 1e-6f ? cachedAxisDirLocal.normalized : Vector3.up;
             Vector3 origin = cachedAxisOriginLocal;
             Vector3 baseRadial = -origin;
             Vector3 radialUnit = baseRadial.sqrMagnitude > 1e-6f ? baseRadial.normalized : Vector3.right;
 
+            int linCount = LinearCount;
+            int radCount = RadialCount;
+            bool applyRadial = radCount > 1;
+            bool useStagger = rowStagger && linCount > 1 && radCount > 1;
+            float radialStepDeg = 360f / radCount;
+            float halfStaggerDeg = radialStepDeg * 0.5f;
+            Vector3 radialVec = baseRadial + radialUnit * radiusOffset;
+
             Vector3 comSum = Vector3.zero;
             int slotIdx = 0;
 
-            if (IsRadialMode)
+            for (int r = 0; r < radCount; r++)
             {
-                int count = total;
-                for (int i = 0; i < count; i++)
+                for (int l = 0; l < linCount; l++)
                 {
-                    float deg = i * (360f / count) + angleOffsetDeg;
-                    Quaternion ringRot = Quaternion.AngleAxis(deg, axisDir);
-                    Vector3 radialVec = baseRadial + radialUnit * radiusOffset;
-                    Vector3 posPartLocal = origin + ringRot * radialVec;
+                    if (slotIdx >= total) break;
 
-                    Transform tf = _slotRoots[i];
+                    float axialOff = linCount > 1 ? (l - (linCount - 1) * 0.5f) * spacing : 0f;
+                    int staggerParity = (useStagger && (l & 1) == 1) ? 1 : 0;
+                    float deg = applyRadial
+                        ? (r * radialStepDeg + angleOffsetDeg + (staggerParity == 1 ? halfStaggerDeg : 0f))
+                        : 0f;
+                    Quaternion ringRot = applyRadial ? Quaternion.AngleAxis(deg, axisDir) : Quaternion.identity;
+
+                    Vector3 posPartLocal = applyRadial
+                        ? (origin + ringRot * radialVec + axisDir * axialOff)
+                        : (axisDir * axialOff);
+
+                    Transform tf = _slotRoots[slotIdx];
                     if (tf != null)
                     {
                         tf.localPosition = BPNPTransformUtils.PartLocalToModelLocalPos(part.transform, modelRoot, posPartLocal);
@@ -1280,46 +1336,25 @@ namespace BestPartIsNoPart
                         tf.localScale = Vector3.one;
                     }
 
-                    bool same = (i == 0);
-                    _slotSameOrientation[i] = same;
-                    if (!same) _hasRotatedSlots = true;
+                    int orientKey = (r << 1) | staggerParity;
+                    if (slotIdx == 0)
+                    {
+                        _orientLeaderScratch[orientKey] = 0;
+                        _slotOrientLeader[0] = 0;
+                    }
+                    else if (_orientLeaderScratch[orientKey] >= 0)
+                    {
+                        _slotOrientLeader[slotIdx] = _orientLeaderScratch[orientKey];
+                    }
+                    else
+                    {
+                        _orientLeaderScratch[orientKey] = slotIdx;
+                        _slotOrientLeader[slotIdx] = -1;
+                        _hasRotatedSlots = true;
+                    }
 
                     comSum += posPartLocal + ringRot * _baseCoMOffset;
                     slotIdx++;
-                }
-            }
-            else
-            {
-                int count = BasePanelCount;
-                int sides = UseMirroredPair ? 2 : 1;
-                Quaternion mirrorRot = Quaternion.AngleAxis(180f, axisDir);
-
-                for (int side = 0; side < sides; side++)
-                {
-                    Quaternion sideRot = side == 0 ? Quaternion.identity : mirrorRot;
-                    Vector3 sideBasePos = side == 0 ? Vector3.zero : (origin + mirrorRot * baseRadial);
-
-                    for (int i = 0; i < count; i++)
-                    {
-                        if (slotIdx >= total) break;
-                        float axialOff = (i - (count - 1) * 0.5f) * spacing;
-                        Vector3 posPartLocal = sideBasePos + axisDir * axialOff;
-
-                        Transform tf = _slotRoots[slotIdx];
-                        if (tf != null)
-                        {
-                            tf.localPosition = BPNPTransformUtils.PartLocalToModelLocalPos(part.transform, modelRoot, posPartLocal);
-                            tf.localRotation = BPNPTransformUtils.PartLocalToModelLocalRot(modelRoot, sideRot);
-                            tf.localScale = Vector3.one;
-                        }
-
-                        bool same = (side == 0);
-                        _slotSameOrientation[slotIdx] = same;
-                        if (!same) _hasRotatedSlots = true;
-
-                        comSum += posPartLocal + sideRot * _baseCoMOffset;
-                        slotIdx++;
-                    }
                 }
             }
 
@@ -1506,11 +1541,6 @@ namespace BestPartIsNoPart
 
         private void ConfigureUIControls()
         {
-            if (Fields[nameof(arrayModeOpt)].uiControlEditor is UI_ChooseOption modeOpt)
-            {
-                modeOpt.options = ModeOptions;
-                modeOpt.display = ModeDisplays;
-            }
             if (Fields[nameof(axisMode)].uiControlEditor is UI_ChooseOption axOpt)
             {
                 axOpt.options = AxisOptions;
@@ -1518,8 +1548,8 @@ namespace BestPartIsNoPart
             }
 
             HookEditorField(nameof(panelCount), OnRebuildParamChanged);
-            HookEditorField(nameof(arrayModeOpt), OnRebuildParamChanged);
-            HookEditorField(nameof(mirroredPair), OnRebuildParamChanged);
+            HookEditorField(nameof(radialCount), OnRebuildParamChanged);
+            HookEditorField(nameof(rowStagger), OnAxisOrPoseChanged);
             HookEditorField(nameof(axisMode), OnAxisOrPoseChanged);
             HookEditorField(nameof(spacing), OnAxisOrPoseChanged);
             HookEditorField(nameof(radiusOffset), OnAxisOrPoseChanged);
@@ -1537,9 +1567,9 @@ namespace BestPartIsNoPart
         private void HideAllPawFields()
         {
             SetVis(nameof(panelCount), false, false);
-            SetVis(nameof(arrayModeOpt), false, false);
+            SetVis(nameof(radialCount), false, false);
             SetVis(nameof(spacing), false, false);
-            SetVis(nameof(mirroredPair), false, false);
+            SetVis(nameof(rowStagger), false, false);
             SetVis(nameof(axisMode), false, false);
             SetVis(nameof(radiusOffset), false, false);
             SetVis(nameof(angleOffsetDeg), false, false);
@@ -1555,19 +1585,20 @@ namespace BestPartIsNoPart
                 return;
             }
 
-            int total = TotalPanelCount;
-            bool isArray = BasePanelCount > 1;
-            bool radial = IsRadialMode;
+            int lin = LinearCount;
+            int rad = RadialCount;
+            int total = lin * rad;
+            bool isArray = total > 1;
 
             SetVis(nameof(panelCount), true, false);
-            SetVis(nameof(arrayModeOpt), isArray, false);
-            SetVis(nameof(spacing), isArray && !radial, false);
-            SetVis(nameof(mirroredPair), isArray && !radial, false);
+            SetVis(nameof(radialCount), true, false);
+            SetVis(nameof(spacing), lin > 1, false);
+            SetVis(nameof(rowStagger), lin > 1 && rad > 1, false);
             SetVis(nameof(axisMode), isArray, false);
-            SetVis(nameof(radiusOffset), isArray && radial, false);
-            SetVis(nameof(angleOffsetDeg), isArray && radial, false);
+            SetVis(nameof(radiusOffset), rad > 1, false);
+            SetVis(nameof(angleOffsetDeg), rad > 1, false);
             SetVis(nameof(optimizeColliders), total > 4, false);
-            SetVis(nameof(arrayStatusDisplay), total > 1, total > 1);
+            SetVis(nameof(arrayStatusDisplay), isArray, isArray);
 
             if (refreshWindow && part != null)
                 MonoUtilities.RefreshPartContextWindow(part);
@@ -1583,16 +1614,22 @@ namespace BestPartIsNoPart
 
         private void UpdateStatusString()
         {
-            int total = TotalPanelCount;
+            int lin = LinearCount;
+            int rad = RadialCount;
+            int total = lin * rad;
             if (total <= 1)
             {
                 arrayStatusDisplay = string.Empty;
                 return;
             }
 
-            string desc = IsRadialMode
-                ? $"{total}x Radial"
-                : (UseMirroredPair ? $"{BasePanelCount}x2 Mirrored ({total})" : $"{total}x Linear");
+            string desc;
+            if (lin > 1 && rad > 1)
+                desc = rowStagger ? $"{rad}R×{lin}L Stag ({total})" : $"{rad}R×{lin}L ({total})";
+            else if (rad > 1)
+                desc = $"{rad}x Radial";
+            else
+                desc = $"{lin}x Linear";
 
             if (HighLogic.LoadedSceneIsFlight && _solarPanel != null && _deployPart != null &&
                 (_deployPart.deployState == ModuleDeployablePart.DeployState.EXTENDED || !_deployPart.useAnimation))
@@ -1611,13 +1648,11 @@ namespace BestPartIsNoPart
         {
             if (_suppressCallbacks) return;
             float pc = panelCount;
-            string am = arrayModeOpt;
-            bool mp = mirroredPair;
+            float rc = radialCount;
             ApplyToSelfAndSymmetry(m =>
             {
                 m.panelCount = pc;
-                m.arrayModeOpt = am;
-                m.mirroredPair = mp;
+                m.radialCount = rc;
                 m.RebuildArray(recalculateDragCubes: true, refreshPAW: true);
             });
             NotifyEditorModified();
@@ -1630,14 +1665,17 @@ namespace BestPartIsNoPart
             float sp = spacing;
             float ro = radiusOffset;
             float ao = angleOffsetDeg;
+            bool stag = rowStagger;
             ApplyToSelfAndSymmetry(m =>
             {
                 m.axisMode = ax;
                 m.spacing = sp;
                 m.radiusOffset = ro;
                 m.angleOffsetDeg = ao;
+                m.rowStagger = stag;
                 if (m.part.parent != null) m.CaptureParentAxisFromEditor();
                 m.PositionSlotsAndCoM();
+                m.UpdateStatusString();
             });
             NotifyEditorModified();
         }
