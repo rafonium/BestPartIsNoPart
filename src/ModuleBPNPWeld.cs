@@ -145,6 +145,9 @@ namespace BestPartIsNoPart
         [KSPField(isPersistant = true)]
         public float absorbedGenEcRate = 0f;
 
+        [KSPField(isPersistant = true)]
+        public float addedSystemHeatVolume = 0f;
+
         [KSPField(isPersistant = false, guiActive = false, guiActiveEditor = false, guiName = "Welded Systems",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
         public string weldedFuncDisplay = string.Empty;
@@ -207,6 +210,8 @@ namespace BestPartIsNoPart
 
         private Vector3 _baseCoMOffset;
         private bool _baseCoMCaptured;
+        private float _baseSystemHeatVolume;
+        private bool _baseShVolCaptured;
         private bool _started;
         private BPNPStaticMeshBaker.BakeHandle _bakeHandle;
         private int _ecResId = -1;
@@ -528,6 +533,7 @@ namespace BestPartIsNoPart
             SoftInterop.EnsureInitialized();
             ResolveEcResourceId();
             CaptureBaseCoM();
+            CaptureBaseSystemHeatVolume();
             ConfigureUIControls();
 
             if (!_pawEventHooked)
@@ -545,6 +551,7 @@ namespace BestPartIsNoPart
                     EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: false);
                     EnsureAbsorbedRcsEffectsLoaded();
                 }
+                ApplySystemHeatVolumeBonus();
                 part.CoMOffset = weldedCoMOffset;
                 ApplyWeldedVariantLock(true);
             }
@@ -701,6 +708,9 @@ namespace BestPartIsNoPart
                 copy.absorbedRwEnabled = absorbedRwEnabled;
                 copy.absorbedRwAuthorityPct = absorbedRwAuthorityPct;
                 copy.absorbedGenEcRate = absorbedGenEcRate;
+                copy.addedSystemHeatVolume = addedSystemHeatVolume;
+                copy._baseSystemHeatVolume = _baseSystemHeatVolume;
+                copy._baseShVolCaptured = _baseShVolCaptured;
                 copy._weldedParts.Clear();
                 for (int i = 0; i < _weldedParts.Count; i++)
                 {
@@ -899,11 +909,12 @@ namespace BestPartIsNoPart
             Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
             if (modelRoot == null) return;
 
-            // On Crewed, Probe, or RCS-Host-Only Anchors (Cargo Bays, Lifting Fuselages, Intakes), bake ONLY
-            // the absorbed BPNP_WELD_* slots so the anchor's own IVA/hatches/animated doors/wings stay 100% untouched.
+            // On Crewed, Probe, Procedural/Fairing, or RCS-Host-Only Anchors (Cargo Bays, Lifting Fuselages, Intakes),
+            // bake ONLY the absorbed BPNP_WELD_* slots so anchor IVA/hatches/doors/wings/procedural meshes stay untouched.
             bool isSpecialAnchor = part.CrewCapacity > 0 ||
                                    part.FindModuleImplementing<ModuleCommand>() != null ||
-                                   BPNPPartSafety.IsRcsHostOnlyAnchorPart(part, allowAlreadyWelded: true);
+                                   BPNPPartSafety.IsRcsHostOnlyAnchorPart(part, allowAlreadyWelded: true) ||
+                                   BPNPPartSafety.IsProceduralOrFairingHost(part);
             List<Transform> scope = isSpecialAnchor ? _slotRoots : null;
             _bakeHandle = BPNPStaticMeshBaker.BakeWeldedMeshes(part, modelRoot, extraExcludedRenderers: null, onlyUnderRoots: scope);
         }
@@ -982,7 +993,10 @@ namespace BestPartIsNoPart
         /// a single connected subtree rooted at this.part.
         /// Supports structural/tank/battery/RW/RTG parts AND standalone RCS blocks (including InternalRCS).
         /// </summary>
-        internal bool ExecuteWeld(List<Part> absorbedBfs, ShipConstruct ship, out string error)
+        internal bool ExecuteWeld(List<Part> absorbedBfs, ShipConstruct ship, out string error) =>
+            ExecuteWeld(absorbedBfs, ship, isPreLaunch: false, out error);
+
+        internal bool ExecuteWeld(List<Part> absorbedBfs, ShipConstruct ship, bool isPreLaunch, out string error)
         {
             error = null;
             if (part == null || absorbedBfs == null || absorbedBfs.Count == 0 || ship == null)
@@ -1004,8 +1018,16 @@ namespace BestPartIsNoPart
                     error = "Cannot absorb " + (absorbedBfs[i]?.partInfo?.title ?? "part") + ": " + (absErr ?? "not eligible");
                     return false;
                 }
-                if (!BPNPPartSafety.IsAbsorbableRcsPart(absorbedBfs[i], out _))
+                bool isRcsPart = BPNPPartSafety.IsAbsorbableRcsPart(absorbedBfs[i], out _);
+                if (!isRcsPart)
+                {
                     allAbsorbedAreRcs = false;
+                    if (!BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeld(part, absorbedBfs[i], out string cryoErr))
+                    {
+                        error = cryoErr ?? "Cryo/SystemHeat incompatibility.";
+                        return false;
+                    }
+                }
             }
 
             if (allAbsorbedAreRcs)
@@ -1023,11 +1045,15 @@ namespace BestPartIsNoPart
             }
 
             CaptureBaseCoM();
+            CaptureBaseSystemHeatVolume();
 
             var absorbedSet = new HashSet<Part>(absorbedBfs);
             var indexMap = new Dictionary<Part, int>(absorbedBfs.Count);
             for (int i = 0; i < absorbedBfs.Count; i++)
                 indexMap[absorbedBfs[i]] = i;
+
+            // Precompute Fore/Mid/Aft RCS zone tags across all RCS parts in this weld batch
+            Dictionary<Part, string> rcsZoneTags = ComputeRcsZoneTagsForBatch(absorbedBfs, ship, includeExistingSlots: false);
 
             // 1. Snapshot Anchor's base resources before merging
             _baseResources.Clear();
@@ -1066,6 +1092,7 @@ namespace BestPartIsNoPart
             float sumAddedCost = 0f;
             float sumRwPitch = 0f, sumRwYaw = 0f, sumRwRoll = 0f, sumRwEc = 0f, maxRwSpeed = 30f;
             float sumGenEc = 0f;
+            float sumShVol = 0f;
             bool allPhysicslessOrRcs = true;
 
             // Track external child reparenting work so we mutate hierarchy cleanly after snapshots!
@@ -1100,9 +1127,12 @@ namespace BestPartIsNoPart
                 }
 
                 var visNode = new ConfigNode("VIS");
-                BPNPTransformUtils.CaptureVisualDiff(p, visNode);
+                if (isPreLaunch && !p.started)
+                    BPNPTransformUtils.CaptureVisualDiffForPreLaunch(p, visNode);
+                else
+                    BPNPTransformUtils.CaptureVisualDiff(p, visNode);
 
-                ConfigNode origSnap = BPNPTransformUtils.CapturePartSnapshot(p, "ORIG_PART");
+                ConfigNode origSnap = isPreLaunch ? null : BPNPTransformUtils.CapturePartSnapshot(p, "ORIG_PART");
 
                 bool isRcs = BPNPPartSafety.IsAbsorbableRcsPart(p, out _);
                 bool isPhysless = p.physicalSignificance == Part.PhysicalSignificance.NONE;
@@ -1140,7 +1170,13 @@ namespace BestPartIsNoPart
                 });
 
                 if (isRcs)
-                    ExtractRcsSpecsForPart(p, i, tsScale);
+                {
+                    string zTag = (rcsZoneTags != null && rcsZoneTags.TryGetValue(p, out string z)) ? z : string.Empty;
+                    ExtractRcsSpecsForPart(p, i, tsScale, zTag);
+                }
+
+                if (SoftInterop.TryGetSystemHeatInfo(p, out _, out float pShVol, out _))
+                    sumShVol += Mathf.Max(0f, pShVol);
 
                 sumAddedDry += pDry;
                 sumAddedCost += pFullCost;
@@ -1250,6 +1286,7 @@ namespace BestPartIsNoPart
             }
 
             // 6. Execute external child reparenting BEFORE destroying absorbed parts!
+            Part shipRoot = isPreLaunch ? (ship.Parts.Count > 0 ? ship.Parts[0] : null) : EditorLogic.RootPart;
             for (int k = 0; k < externalStackReparents.Count; k++)
             {
                 Part child = externalStackReparents[k].Item1;
@@ -1274,7 +1311,7 @@ namespace BestPartIsNoPart
                 child.attPos0 = child.transform.localPosition;
                 child.attRotation = Quaternion.identity;
                 child.attRotation0 = child.transform.localRotation;
-                if (EditorLogic.RootPart != null) child.UpdateOrgPosAndRot(EditorLogic.RootPart);
+                if (shipRoot != null) child.UpdateOrgPosAndRot(shipRoot);
             }
 
             for (int k = 0; k < externalSurfaceReparents.Count; k++)
@@ -1295,7 +1332,7 @@ namespace BestPartIsNoPart
                 child.attPos0 = child.transform.localPosition;
                 child.attRotation = Quaternion.identity;
                 child.attRotation0 = child.transform.localRotation;
-                if (EditorLogic.RootPart != null) child.UpdateOrgPosAndRot(EditorLogic.RootPart);
+                if (shipRoot != null) child.UpdateOrgPosAndRot(shipRoot);
 
                 _extSurfaceBinds.Add(new SurfaceChildBindRecord
                 {
@@ -1308,7 +1345,7 @@ namespace BestPartIsNoPart
             for (int i = absorbedBfs.Count - 1; i >= 0; i--)
                 BPNPTransformUtils.RemoveDetachedLeafPart(absorbedBfs[i], ship);
 
-            // 8. Finalize Anchor state, mass, cost, mass-weighted CoM, geometry, colliders, RCS modules, and DragCubes
+            // 8. Finalize Anchor state, mass, cost, SystemHeat volume, mass-weighted CoM, geometry, RCS modules, and DragCubes
             isWelded = true;
             weldedPartCount = _weldedParts.Count + 1;
             addedDryMass = sumAddedDry;
@@ -1321,25 +1358,36 @@ namespace BestPartIsNoPart
             absorbedRwEnabled = true;
             absorbedRwAuthorityPct = 100f;
             absorbedGenEcRate = sumGenEc;
+            addedSystemHeatVolume = sumShVol;
             _rwInputVec = Vector3.zero;
             weldedCoMOffset = totalMassSum > 1e-6 ? (weightedCoMSum / (float)totalMassSum) : _baseCoMOffset;
             part.CoMOffset = weldedCoMOffset;
+            ApplySystemHeatVolumeBonus();
 
-            // Preserve Cargo Bay / Lifting Fuselage / Tank DragCubes intact when every absorbed part is flush/physicsless RCS!
-            RebuildWeldedGeometry(recalculateDragCubes: !allPhysicslessOrRcs);
-            if (_rcsGroups.Count > 0)
+            if (isPreLaunch)
             {
-                EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: HighLogic.LoadedSceneIsEditor);
-                EnsureAbsorbedRcsEffectsLoaded();
-                RefreshSpawnedRcsModules(reinitWaterfall: false);
+                if (_rcsGroups.Count > 0)
+                    EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: false);
             }
-            ApplyWeldedVariantLock(true);
-            UpdateFixedUpdateEnabled();
+            else
+            {
+                bool skipDragCubeUpdate = allPhysicslessOrRcs || BPNPPartSafety.IsProceduralOrFairingHost(part);
+                RebuildWeldedGeometry(recalculateDragCubes: !skipDragCubeUpdate);
+                if (_rcsGroups.Count > 0)
+                {
+                    EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: HighLogic.LoadedSceneIsEditor);
+                    EnsureAbsorbedRcsEffectsLoaded();
+                    RefreshSpawnedRcsModules(reinitWaterfall: false);
+                }
+                ApplyWeldedVariantLock(true);
+                UpdateFixedUpdateEnabled();
 
-            if (HighLogic.LoadedSceneIsEditor)
-                ClusterAdapterState.NotifyTweakScaleMassCost(part);
+                if (HighLogic.LoadedSceneIsEditor)
+                    ClusterAdapterState.NotifyTweakScaleMassCost(part);
 
-            UpdatePawVisibility(refreshWindow: true);
+                UpdatePawVisibility(refreshWindow: true);
+            }
+
             return true;
         }
 
@@ -1420,6 +1468,9 @@ namespace BestPartIsNoPart
             float deltaDry = 0f;
             float deltaCost = 0f;
 
+            // Precompute Fore/Mid/Aft RCS zone split tags (enables independent nose/tail balancing in MechJeb2 & BPNP!)
+            Dictionary<Part, string> rcsZoneTags = ComputeRcsZoneTagsForBatch(rcsParts, ship, includeExistingSlots: wasAlreadyWelded);
+
             for (int i = 0; i < rcsParts.Count; i++)
             {
                 Part p = rcsParts[i];
@@ -1474,7 +1525,8 @@ namespace BestPartIsNoPart
                     OrigPartSnapshot = origSnap
                 });
 
-                ExtractRcsSpecsForPart(p, slotIdx, tsScale);
+                string zTag = (rcsZoneTags != null && rcsZoneTags.TryGetValue(p, out string z)) ? z : string.Empty;
+                ExtractRcsSpecsForPart(p, slotIdx, tsScale, zTag);
 
                 deltaDry += pDry;
                 deltaCost += pFullCost;
@@ -1638,6 +1690,8 @@ namespace BestPartIsNoPart
             absorbedRwEnabled = true;
             absorbedRwAuthorityPct = 100f;
             absorbedGenEcRate = 0f;
+            addedSystemHeatVolume = 0f;
+            ApplySystemHeatVolumeBonus();
             _rwInputVec = Vector3.zero;
             enabled = false;
             weldedCoMOffset = _baseCoMOffset;
@@ -1735,7 +1789,7 @@ namespace BestPartIsNoPart
                 }
             }
 
-            if (!allWerePhysicslessOrRcs && part.DragCubes != null)
+            if (!allWerePhysicslessOrRcs && !BPNPPartSafety.IsProceduralOrFairingHost(part) && part.DragCubes != null)
                 part.DragCubes.ForceUpdate(true, true, false);
 
             ApplyWeldedVariantLock(false);
@@ -1758,6 +1812,28 @@ namespace BestPartIsNoPart
             Part prefab = part.partInfo != null ? part.partInfo.partPrefab : null;
             _baseCoMOffset = prefab != null ? prefab.CoMOffset : part.CoMOffset;
             _baseCoMCaptured = true;
+        }
+
+        private void CaptureBaseSystemHeatVolume()
+        {
+            if (_baseShVolCaptured || part == null) return;
+            Part prefab = part.partInfo != null ? part.partInfo.partPrefab : null;
+            if (prefab != null && SoftInterop.TryGetSystemHeatInfo(prefab, out _, out float prefVol, out _))
+                _baseSystemHeatVolume = prefVol;
+            else if (SoftInterop.TryGetSystemHeatInfo(part, out _, out float liveVol, out _))
+                _baseSystemHeatVolume = liveVol;
+            _baseShVolCaptured = true;
+        }
+
+        private void ApplySystemHeatVolumeBonus()
+        {
+            if (part == null || !_baseShVolCaptured) return;
+            if (SoftInterop.TryGetSystemHeatInfo(part, out _, out _, out PartModule shMod) && shMod != null && SoftInterop.ShVolume != null)
+            {
+                float targetVol = _baseSystemHeatVolume + (IsWelded ? Mathf.Max(0f, addedSystemHeatVolume) : 0f);
+                if (targetVol > 0f)
+                    SoftInterop.ShVolume.SetValue(shMod, targetVol);
+            }
         }
 
         private void EnsureSyntheticAttachNodesPresent()
@@ -1814,6 +1890,11 @@ namespace BestPartIsNoPart
 
                 ApplyDepthMaskToSlot(slotTf, rec);
                 ApplyRcsTransformNamesForSlot(i, slotTf);
+
+                // Flight-only scene-graph trimmer: destroy unused inactive variant GameObject subtrees
+                // (e.g. InternalRCS's 5 inactive angle sub-hierarchies) strictly inside locked absorbed slots!
+                if (HighLogic.LoadedSceneIsFlight)
+                    BPNPTransformUtils.PruneInactiveVariantSubtreesInFlight(slotTf);
 
                 _slotRoots.Add(slotTf);
             }
@@ -1874,7 +1955,81 @@ namespace BestPartIsNoPart
             return maxId + 1;
         }
 
-        private void ExtractRcsSpecsForPart(Part srcPart, int weldSlotIdx, float tsFactor)
+        private Dictionary<Part, string> ComputeRcsZoneTagsForBatch(List<Part> batch, ShipConstruct ship, bool includeExistingSlots)
+        {
+            if (batch == null || batch.Count == 0 || ship == null || ship.Parts == null || ship.Parts.Count == 0)
+                return null;
+
+            BPNPPerformanceSettings settings = BPNPPerformanceSettings.Current;
+            if (settings != null && !settings.enableForeAftRcsZoneSplit)
+                return null;
+
+            Part root = ship.Parts[0];
+            if (root == null) return null;
+            Vector3 axisWorld = root.transform.up;
+            if (axisWorld.sqrMagnitude < 1e-6f) axisWorld = Vector3.up;
+            axisWorld.Normalize();
+
+            // Compute fast mass-weighted vessel CoM in world space
+            Vector3 comSum = Vector3.zero;
+            double massSum = 0.0;
+            for (int i = 0; i < ship.Parts.Count; i++)
+            {
+                Part sp = ship.Parts[i];
+                if (sp == null) continue;
+                float m = GetPartDryMass(sp) + sp.GetResourceMass();
+                if (m <= 1e-5f) m = 0.001f;
+                comSum += sp.transform.TransformPoint(sp.CoMOffset) * m;
+                massSum += m;
+            }
+            Vector3 shipCoM = massSum > 1e-6 ? (comSum / (float)massSum) : root.transform.position;
+
+            float minZ = float.MaxValue;
+            float maxZ = float.MinValue;
+            int rcsCount = 0;
+
+            for (int i = 0; i < batch.Count; i++)
+            {
+                Part p = batch[i];
+                if (p == null || !BPNPPartSafety.IsAbsorbableRcsPart(p, out _)) continue;
+                float z = Vector3.Dot(p.transform.position - shipCoM, axisWorld);
+                if (z < minZ) minZ = z;
+                if (z > maxZ) maxZ = z;
+                rcsCount++;
+            }
+
+            if (includeExistingSlots && part != null)
+            {
+                for (int i = 0; i < _weldedParts.Count; i++)
+                {
+                    if (!_weldedParts[i].IsAbsorbedRcs) continue;
+                    Vector3 wp = part.transform.TransformPoint(_weldedParts[i].LocalPos);
+                    float z = Vector3.Dot(wp - shipCoM, axisWorld);
+                    if (z < minZ) minZ = z;
+                    if (z > maxZ) maxZ = z;
+                    rcsCount++;
+                }
+            }
+
+            if (rcsCount < 2) return null;
+
+            // Split Fore/Mid/Aft ONLY when nozzles on this host span > 2.5 m axially OR straddle opposite sides of CoM!
+            bool shouldSplit = (maxZ - minZ) > 2.5f || (minZ < -0.6f && maxZ > 0.6f);
+            if (!shouldSplit) return null;
+
+            var result = new Dictionary<Part, string>(rcsCount);
+            for (int i = 0; i < batch.Count; i++)
+            {
+                Part p = batch[i];
+                if (p == null || !BPNPPartSafety.IsAbsorbableRcsPart(p, out _)) continue;
+                float z = Vector3.Dot(p.transform.position - shipCoM, axisWorld);
+                string tag = z > 0.6f ? "ZF" : (z < -0.6f ? "ZA" : "ZM");
+                result[p] = tag;
+            }
+            return result;
+        }
+
+        private void ExtractRcsSpecsForPart(Part srcPart, int weldSlotIdx, float tsFactor, string zoneTag)
         {
             if (srcPart == null || srcPart.Modules == null) return;
 
@@ -1891,7 +2046,9 @@ namespace BestPartIsNoPart
 
                 ConfigNode rawRcsCfg = BuildRcsConfigNode(srcRcs, out string baseSpecSig, out KSPActionGroup agMask);
                 string fxSig = BuildFxAndWaterfallSignature(srcFxNode, srcWfNode, tsFactor);
-                string fullSig = baseSpecSig + "|" + fxSig;
+                string fullSig = string.IsNullOrEmpty(zoneTag)
+                    ? (baseSpecSig + "|" + fxSig)
+                    : (baseSpecSig + "|" + fxSig + "|" + zoneTag);
 
                 // Try merging into an existing identical RCS group (deduplicates N nozzles into 1 ModuleRCSFX!)
                 RcsGroupRecord target = null;
@@ -2746,7 +2903,9 @@ namespace BestPartIsNoPart
                     bool isLockedSwitcher =
                         pm is ModulePartVariants ||
                         (SoftInterop.B9PartSwitchType != null && SoftInterop.B9PartSwitchType.IsAssignableFrom(t)) ||
-                        (SoftInterop.TweakScaleType != null && SoftInterop.TweakScaleType.IsAssignableFrom(t));
+                        (SoftInterop.TweakScaleType != null && SoftInterop.TweakScaleType.IsAssignableFrom(t)) ||
+                        (SoftInterop.ProceduralPartType != null && SoftInterop.ProceduralPartType.IsAssignableFrom(t)) ||
+                        string.Equals(t.Namespace, "ProceduralParts", StringComparison.Ordinal);
 
                     if (!isLockedSwitcher) continue;
 

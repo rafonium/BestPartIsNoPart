@@ -34,6 +34,7 @@ namespace BestPartIsNoPart
             "ModuleAeroSurface",
             "FARWingAerodynamicModel",
             "FARControllableSurface",
+            "WingProcedural",
             "ModuleWheelBase",
             "ModuleWheelSuspension",
             "KSPWheelBase",
@@ -41,6 +42,10 @@ namespace BestPartIsNoPart
             "ModuleDeployableRadiator",
             "ModuleDeployableAntenna",
             "ModuleDeployablePart",
+            "ModuleDeployableHabitat",
+            "ModuleAdjustableLeg",
+            "ModuleLevelingBase",
+            "ModuleScalarLinkedLight",
             "ModuleDecouple",
             "ModuleAnchoredDecoupler",
             "ModuleDockingNode",
@@ -50,6 +55,8 @@ namespace BestPartIsNoPart
             "RealChuteFAR",
             "LaunchClamp",
             "ModuleProceduralFairing",
+            "ProceduralFairingBase",
+            "ProceduralFairingSide",
             "ProceduralPart",
             "ModuleInventoryPart",
             "ModuleCargoBay",
@@ -65,6 +72,15 @@ namespace BestPartIsNoPart
             "ModuleRoboticRotationServo",
             "ModuleRoboticController",
             "ModuleFuelJettison",
+            "ModuleConformalDecal",
+            "ModuleAblativeDecal",
+            "ModuleAblativeDecalFinish",
+            "ModuleMk3ShuttleTPS",
+            "SmartSensorModuleBase",
+            "Valve",
+            "ModuleTundraRCSAnimation",
+            "ModuleTundraSoot",
+            "LifeSupportModule",
             "CModuleStrut",
             "CModuleFuelLine",
             "CompoundPartModule",
@@ -158,6 +174,7 @@ namespace BestPartIsNoPart
             "ModuleAeroSurface",
             "FARWingAerodynamicModel",
             "FARControllableSurface",
+            "WingProcedural",
             "ModuleWheelBase",
             "ModuleWheelSuspension",
             "KSPWheelBase",
@@ -170,6 +187,8 @@ namespace BestPartIsNoPart
             "RealChuteFAR",
             "LaunchClamp",
             "ModuleProceduralFairing",
+            "ProceduralFairingBase",
+            "ProceduralFairingSide",
             "ProceduralPart",
             "CModuleStrut",
             "CModuleFuelLine",
@@ -206,8 +225,10 @@ namespace BestPartIsNoPart
             return true;
         }
 
-        // Modules disallowed on RCS-Host-Only Anchors (never host RCS on moving control surfaces, wheels, robotics,
-        // engines, staging/docking/parachutes, deployables, procedural parts, launch clamps, or compound parts).
+        // Modules disallowed on RCS-Host-Only Anchors (never host RCS on moving control surfaces, B9 PWings,
+        // wheels, robotics, engines, jettisonable fairing walls, docking/parachutes, deployables, launch clamps, or struts).
+        // Note: ProceduralPart tanks/cones, stock ModuleProceduralFairing bases, and Keramzit.ProceduralFairingBase rings
+        // ARE permitted as RCS-Host-Only Anchors (never ProceduralFairingSide panels!).
         private static readonly HashSet<string> RcsHostBlacklist = new HashSet<string>(StringComparer.Ordinal)
         {
             "ModuleEngines",
@@ -215,6 +236,7 @@ namespace BestPartIsNoPart
             "ModuleControlSurface",
             "ModuleAeroSurface",
             "FARControllableSurface",
+            "WingProcedural",
             "ModuleWheelBase",
             "ModuleWheelSuspension",
             "KSPWheelBase",
@@ -222,16 +244,16 @@ namespace BestPartIsNoPart
             "ModuleDeployableRadiator",
             "ModuleDeployableAntenna",
             "ModuleDeployablePart",
-            "ModuleDecouple",
-            "ModuleAnchoredDecoupler",
+            "ModuleDeployableHabitat",
+            "ModuleAdjustableLeg",
+            "ModuleLevelingBase",
             "ModuleDockingNode",
             "ModuleGrappleNode",
             "ModuleParachute",
             "RealChuteModule",
             "RealChuteFAR",
             "LaunchClamp",
-            "ModuleProceduralFairing",
-            "ProceduralPart",
+            "ProceduralFairingSide",
             "CModuleStrut",
             "CModuleFuelLine",
             "CompoundPartModule",
@@ -393,14 +415,19 @@ namespace BestPartIsNoPart
         }
 
         /// <summary>
-        /// Returns true if this part is an RCS-Host-Only Anchor (e.g. Cargo Bay, Static Lifting Fuselage, Intake)
-        /// that may host absorbed RCS thrusters cleanly while never absorbing structural tank chains.
+        /// Returns true if this part is an RCS-Host-Only Anchor (Cargo Bay, Static Lifting Fuselage, Intake,
+        /// ProceduralPart tank/cone, or Stock/PF Fairing Base ring) that may host absorbed RCS thrusters cleanly
+        /// while never absorbing structural tank chains.
         /// </summary>
         public static bool IsRcsHostOnlyAnchorPart(Part part, bool allowAlreadyWelded = false)
         {
             if (part == null || part.partInfo == null) return false;
             if (part is CompoundPart) return false;
             if (IsWeldAnchorEligiblePartInternal(part, allowAlreadyWelded, out _)) return false;
+
+            bool isFairingBase = false;
+            bool isProcPart = false;
+            bool hasAllowedHostFeature = false;
 
             if (part.Modules != null)
             {
@@ -413,28 +440,150 @@ namespace BestPartIsNoPart
                     if (pm is ModuleBPNPSymmetryMerge sm && sm.IsMerged) return false;
                     if (!allowAlreadyWelded && pm is ModuleBPNPWeld weld && weld.IsWelded) return false;
 
-                    // Do not let a standalone RCS block act as an RCS host for other RCS blocks
-                    if (pm is ModuleRCS && part.CrewCapacity <= 0 && !HasCommandModule(part) &&
-                        part.FindModuleImplementing<ModuleCargoBay>() == null &&
-                        part.FindModuleImplementing<ModuleLiftingSurface>() == null)
-                        return false;
+                    if (pm is ModuleProceduralFairing || typeName == "ProceduralFairingBase")
+                    {
+                        isFairingBase = true;
+                        hasAllowedHostFeature = true;
+                    }
+                    else if (typeName == "ProceduralPart")
+                    {
+                        isProcPart = true;
+                        hasAllowedHostFeature = true;
+                    }
+                    else if (pm is ModuleCargoBay || pm is ModuleLiftingSurface || pm is ModuleResourceIntake ||
+                             typeName == "FARWingAerodynamicModel")
+                    {
+                        hasAllowedHostFeature = true;
+                    }
 
                     if (RcsHostBlacklist.Contains(typeName) ||
                         pm is ModuleEngines || pm is ModuleControlSurface || pm is ModuleAeroSurface ||
                         pm is ModuleWheelBase || pm is ModuleDeployablePart ||
-                        pm is ModuleDecouple || pm is ModuleAnchoredDecoupler ||
-                        pm is ModuleDockingNode || pm is ModuleParachute || pm is ModuleProceduralFairing ||
+                        pm is ModuleDockingNode || pm is ModuleParachute ||
                         typeName.StartsWith("ModuleRobotic", StringComparison.Ordinal) ||
                         typeName.StartsWith("KSPWheel", StringComparison.Ordinal) ||
-                        typeName.StartsWith("Procedural", StringComparison.Ordinal) ||
                         typeName.StartsWith("FARControllable", StringComparison.Ordinal))
                     {
                         return false;
                     }
                 }
+
+                // Allow ModuleDecouple ONLY on ProceduralFairingBase (which has optional interstage decoupler);
+                // disallow decouplers on ProceduralPart decouplers, cargo bays, lifting fuselages, etc.
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm == null) continue;
+                    if ((pm is ModuleDecouple || pm is ModuleAnchoredDecoupler) && !isFairingBase)
+                        return false;
+                    if (pm is ModuleRCS && !hasAllowedHostFeature && part.CrewCapacity <= 0 && !HasCommandModule(part))
+                        return false;
+                }
             }
 
+            if (!hasAllowedHostFeature && !isProcPart && !isFairingBase)
+                return false;
+
             return part.FindModuleImplementing<ModuleBPNPWeld>() != null;
+        }
+
+        /// <summary>
+        /// Returns true if this part is a ProceduralPart or Stock/PF Fairing Base host whose procedural meshes,
+        /// ColliderHolder, and DragCubes must never be touched by BPNP baking or DragCube updates.
+        /// </summary>
+        public static bool IsProceduralOrFairingHost(Part part)
+        {
+            if (part == null || part.Modules == null) return false;
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                PartModule pm = part.Modules[i];
+                if (pm == null) continue;
+                if (pm is ModuleProceduralFairing) return true;
+                string tn = pm.GetType().Name;
+                if (tn == "ProceduralPart" || tn == "ProceduralFairingBase") return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Returns true if this part uses TexturesUnlimited live texture/recolor switching (skipped during
+        /// Pre-Launch structural auto-compact because TU applies shaders after OnStart).
+        /// </summary>
+        public static bool HasTexturesUnlimitedSwitcher(Part part)
+        {
+            if (part == null || part.Modules == null) return false;
+            SoftInterop.EnsureInitialized();
+            if (SoftInterop.TuTextureSwitchType == null && SoftInterop.TuRecolorGuiType == null && SoftInterop.TuPartVariantType == null)
+                return false;
+
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                PartModule pm = part.Modules[i];
+                if (pm == null) continue;
+                Type t = pm.GetType();
+                if ((SoftInterop.TuTextureSwitchType != null && SoftInterop.TuTextureSwitchType.IsAssignableFrom(t)) ||
+                    (SoftInterop.TuRecolorGuiType != null && SoftInterop.TuRecolorGuiType.IsAssignableFrom(t)) ||
+                    (SoftInterop.TuPartVariantType != null && SoftInterop.TuPartVariantType.IsAssignableFrom(t)))
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// CryoTanks &amp; SystemHeat loop compatibility guard for structural/tank welding:
+        /// - Prevents absorbing a CryoTank into a non-CryoTank anchor (which would silently erase boiloff/cooling).
+        /// - Prevents merging two SystemHeatCryoTank / SystemHeat parts on different thermal loops or cooling states.
+        /// Note: standalone RCS parts (non-cryo) are always compatible with any anchor!
+        /// </summary>
+        public static bool AreCryoAndSystemHeatCompatibleForWeld(Part anchor, Part absorbed, out string reason)
+        {
+            reason = null;
+            if (anchor == null || absorbed == null) return true;
+
+            bool absHasCryo = SoftInterop.TryGetCryoInfo(absorbed, out bool absSimple, out bool absShCryo, out bool absCool);
+            bool ancHasCryo = SoftInterop.TryGetCryoInfo(anchor, out bool ancSimple, out bool ancShCryo, out bool ancCool);
+
+            if (absHasCryo)
+            {
+                if (!ancHasCryo)
+                {
+                    reason = "CryoTank cannot be absorbed into non-cryo anchor (use CryoTank as anchor)";
+                    return false;
+                }
+                if (absShCryo && !ancShCryo)
+                {
+                    reason = "SystemHeat CryoTank requires a SystemHeat CryoTank anchor";
+                    return false;
+                }
+                if (absSimple && !ancSimple && !ancShCryo)
+                {
+                    reason = "CryoTank type mismatch with anchor";
+                    return false;
+                }
+                if (absCool != ancCool)
+                {
+                    reason = "CryoTank cooling state mismatch (match Cooling Enabled first)";
+                    return false;
+                }
+            }
+
+            bool absHasSh = SoftInterop.TryGetSystemHeatInfo(absorbed, out int absLoop, out _, out _);
+            bool ancHasSh = SoftInterop.TryGetSystemHeatInfo(anchor, out int ancLoop, out _, out _);
+            if (absHasSh)
+            {
+                if (!ancHasSh)
+                {
+                    reason = "SystemHeat part cannot be absorbed into non-SystemHeat anchor";
+                    return false;
+                }
+                if (absLoop != ancLoop)
+                {
+                    reason = $"SystemHeat loop mismatch (Loop {absLoop} vs Anchor Loop {ancLoop})";
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -1463,6 +1612,75 @@ namespace BestPartIsNoPart
             UnityEngine.Object.Destroy(p.gameObject);
         }
 
+        /// <summary>
+        /// In Flight, renames inactive-variant thruster transforms inside cloned RCS slots (e.g. InternalRCS's
+        /// 5 unused angle variants 90/75/60/45/30/15) so ModuleRCS.FindThrusters(), FixedUpdate(), Waterfall,
+        /// and RcsFxLimiter iterate ONLY active thrusters (up to 6x faster!).
+        /// Must be called BEFORE RefreshRcsModules() and Waterfall.Initialize().
+        /// </summary>
+        public static void PruneInactiveRcsTransformsInFlight(Part part, Transform[] slotRoots)
+        {
+            if (!HighLogic.LoadedSceneIsFlight || part == null || slotRoots == null || slotRoots.Length == 0) return;
+            var rcsList = part.GetComponents<ModuleRCS>();
+            if (rcsList == null || rcsList.Length == 0) return;
+
+            for (int r = 0; r < rcsList.Length; r++)
+            {
+                ModuleRCS rcs = rcsList[r];
+                if (rcs == null || string.IsNullOrEmpty(rcs.thrusterTransformName)) continue;
+                string targetName = rcs.thrusterTransformName;
+                for (int s = 0; s < slotRoots.Length; s++)
+                {
+                    Transform slot = slotRoots[s];
+                    if (slot == null) continue;
+                    PruneInactiveRcsTransformsRecursive(slot, slot, targetName);
+                }
+            }
+        }
+
+        private static void PruneInactiveRcsTransformsRecursive(Transform cur, Transform slotRoot, string targetName)
+        {
+            if (cur == null) return;
+            if (cur != slotRoot && string.Equals(cur.name, targetName, StringComparison.Ordinal))
+            {
+                if (!IsTransformActiveWithinRoot(cur, slotRoot))
+                    cur.name = "_bpnp_inactive_rcs";
+            }
+            for (int i = 0; i < cur.childCount; i++)
+                PruneInactiveRcsTransformsRecursive(cur.GetChild(i), slotRoot, targetName);
+        }
+
+        /// <summary>
+        /// Flight-only scene-graph trimmer for locked absorbed BPNP_WELD_* slots:
+        /// destroys inactive variant subtrees (e.g. 5 unused angle variants on InternalRCS or hidden B9 mesh variants)
+        /// strictly inside slotRoot, trimming scene hierarchy, RAM, and FARRedux/Highlighter traversal.
+        /// NEVER call on Anchor meshes or in VAB/SPH!
+        /// </summary>
+        public static int PruneInactiveVariantSubtreesInFlight(Transform slotRoot)
+        {
+            if (!HighLogic.LoadedSceneIsFlight || slotRoot == null) return 0;
+            var toDestroy = new List<GameObject>(8);
+            CollectInactiveSubtreesRecursive(slotRoot, slotRoot, toDestroy);
+            for (int i = 0; i < toDestroy.Count; i++)
+            {
+                if (toDestroy[i] != null)
+                    UnityEngine.Object.Destroy(toDestroy[i]);
+            }
+            return toDestroy.Count;
+        }
+
+        private static void CollectInactiveSubtreesRecursive(Transform cur, Transform slotRoot, List<GameObject> toDestroy)
+        {
+            if (cur == null) return;
+            if (cur != slotRoot && !cur.gameObject.activeSelf)
+            {
+                toDestroy.Add(cur.gameObject);
+                return; // Destroying parent destroys entire inactive subtree!
+            }
+            for (int i = 0; i < cur.childCount; i++)
+                CollectInactiveSubtreesRecursive(cur.GetChild(i), slotRoot, toDestroy);
+        }
+
         #endregion
 
         #region RCS & Light & Passive Module Adapters
@@ -2044,5 +2262,158 @@ namespace BestPartIsNoPart
         }
 
         public int LastAppliedNonResourceFactor => _lastAppliedNonResourceFactor;
+    }
+
+    /// <summary>
+    /// Shared DepthMask material pooler for ModuleBPNPRcsArray &amp; ModuleBPNPSymmetryMerge
+    /// (and helper utilities for ModuleBPNPWeld).
+    /// Replaces ReStock ModuleRestockDepthMask's per-renderer material.Clone() instances across cloned slots
+    /// with 1 pooled lowered-queue body material + 1 shared DepthMask cutout material, eliminating duplicate
+    /// material instances and enabling BPNPStaticMeshBaker to collapse 2-32 recessed InternalRCS nozzles into 1 draw call
+    /// while preserving Z-buffer cutout rendering under Stock and Blackrack's Deferred!
+    /// </summary>
+    internal sealed class BPNPDepthMaskPool
+    {
+        private struct BodyMatKey : IEquatable<BodyMatKey>
+        {
+            public readonly int ShaderId;
+            public readonly int MainTexId;
+            public readonly int BumpTexId;
+            public readonly int Queue;
+
+            public BodyMatKey(Material mat, int queue)
+            {
+                ShaderId = mat.shader != null ? mat.shader.GetInstanceID() : 0;
+                Texture mt = mat.HasProperty("_MainTex") ? mat.GetTexture("_MainTex") : null;
+                Texture bt = mat.HasProperty("_BumpMap") ? mat.GetTexture("_BumpMap") : null;
+                MainTexId = mt != null ? mt.GetInstanceID() : 0;
+                BumpTexId = bt != null ? bt.GetInstanceID() : 0;
+                Queue = queue;
+            }
+
+            public bool Equals(BodyMatKey other) =>
+                ShaderId == other.ShaderId && MainTexId == other.MainTexId &&
+                BumpTexId == other.BumpTexId && Queue == other.Queue;
+
+            public override bool Equals(object obj) => obj is BodyMatKey o && Equals(o);
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = ShaderId;
+                    h = (h * 397) ^ MainTexId;
+                    h = (h * 397) ^ BumpTexId;
+                    h = (h * 397) ^ Queue;
+                    return h;
+                }
+            }
+        }
+
+        private readonly List<Material> _owned = new List<Material>(4);
+        private readonly Dictionary<BodyMatKey, Material> _bodyPool = new Dictionary<BodyMatKey, Material>(4);
+        private Material _sharedMaskMat;
+
+        public bool PoolDepthMaskAcrossSlots(Part part, Transform[] slotRoots)
+        {
+            if (part == null || slotRoots == null || slotRoots.Length <= 1) return false;
+            if (!SoftInterop.TryReadDepthMaskConfig(part, out string maskTfName, out string bodyTfName,
+                    out string shaderName, out int meshQ, out int maskQ))
+                return false;
+
+            Shader depthShader = Shader.Find(string.IsNullOrEmpty(shaderName) ? "DepthMask" : shaderName)
+                                 ?? Shader.Find("DepthMask");
+            if (depthShader == null) return false;
+
+            Dispose();
+
+            _sharedMaskMat = new Material(depthShader)
+            {
+                name = "BPNP_PooledDepthMask",
+                renderQueue = maskQ
+            };
+            _owned.Add(_sharedMaskMat);
+
+            var maskSet = new HashSet<Transform>();
+            for (int s = 0; s < slotRoots.Length; s++)
+            {
+                Transform slot = slotRoots[s];
+                if (slot == null) continue;
+                maskSet.Clear();
+                CollectNamedRecursive(slot, maskTfName, maskSet);
+
+                Transform bodyRoot = string.IsNullOrEmpty(bodyTfName)
+                    ? slot
+                    : (ClusterGeometryBuilder.FindChildRecursive(slot, bodyTfName) ?? slot);
+
+                var rends = bodyRoot.GetComponentsInChildren<Renderer>(includeInactive: true);
+                for (int i = 0; i < rends.Length; i++)
+                {
+                    Renderer r = rends[i];
+                    if (r == null || maskSet.Contains(r.transform)) continue;
+
+                    Material[] mats = r.sharedMaterials;
+                    if (mats == null || mats.Length == 0) continue;
+                    bool changed = false;
+                    for (int m = 0; m < mats.Length; m++)
+                    {
+                        Material src = mats[m];
+                        if (src == null) continue;
+                        if (src.shader != null && src.shader.name != null &&
+                            src.shader.name.IndexOf("DepthMask", StringComparison.OrdinalIgnoreCase) >= 0)
+                            continue;
+
+                        int rq = src.renderQueue;
+                        int targetQ = rq > maskQ ? (meshQ + (rq - 2000) / 2) : rq;
+                        var key = new BodyMatKey(src, targetQ);
+                        if (!_bodyPool.TryGetValue(key, out Material pooled) || pooled == null)
+                        {
+                            pooled = new Material(src)
+                            {
+                                name = "BPNP_PooledRecess_Q" + targetQ,
+                                renderQueue = targetQ
+                            };
+                            _bodyPool[key] = pooled;
+                            _owned.Add(pooled);
+                        }
+                        if (mats[m] != pooled)
+                        {
+                            mats[m] = pooled;
+                            changed = true;
+                        }
+                    }
+                    if (changed) r.sharedMaterials = mats;
+                }
+
+                foreach (Transform mTf in maskSet)
+                {
+                    Renderer mr = mTf != null ? mTf.GetComponent<Renderer>() : null;
+                    if (mr != null) mr.sharedMaterial = _sharedMaskMat;
+                }
+            }
+
+            return true;
+        }
+
+        public void Dispose()
+        {
+            for (int i = 0; i < _owned.Count; i++)
+            {
+                Material m = _owned[i];
+                if (m != null) UnityEngine.Object.Destroy(m);
+            }
+            _owned.Clear();
+            _bodyPool.Clear();
+            _sharedMaskMat = null;
+        }
+
+        private static void CollectNamedRecursive(Transform cur, string name, HashSet<Transform> results)
+        {
+            if (cur == null) return;
+            if (string.Equals(cur.name, name, StringComparison.Ordinal))
+                results.Add(cur);
+            for (int i = 0; i < cur.childCount; i++)
+                CollectNamedRecursive(cur.GetChild(i), name, results);
+        }
     }
 }

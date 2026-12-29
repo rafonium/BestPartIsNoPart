@@ -72,17 +72,32 @@ namespace BestPartIsNoPart
             toolTip = "Refresh rate for read-only PAW text displays (default 15 Hz cuts Gen-0 string allocations by ~75% at 60 FPS).")]
         public int pawLabelTargetHz = 15;
 
-        // --- Phase 5: Transparent Pre-Launch RCS Auto-Bake ---
+        // --- Phase 5: Transparent Pre-Launch RCS Auto-Bake & Full Auto-Compact ---
 
         [GameParameters.CustomParameterUI(
             "Auto-Absorb RCS on Launch",
-            toolTip = "Transparently absorbs standalone surface-attached RCS blocks (including InternalRCS) into their parent parts right before Flight spawn. Your VAB/SPH .craft stays 100% intact and editable when you Revert to VAB/SPH.")]
+            toolTip = "Transparently absorbs standalone surface-attached RCS blocks (including InternalRCS) into their parent parts right before Flight spawn (including Keelworks / ExtraplanetaryLaunchpads orbital builds). Your VAB/SPH .craft stays 100% intact and editable on Revert.")]
         public bool enableAutoAbsorbRcsOnLaunch = true;
 
         [GameParameters.CustomParameterUI(
             "Launch Auto-Absorb: InternalRCS Only",
             toolTip = "When enabled, only InternalRCS / flush DepthMask / physicsless RCS thrusters are auto-absorbed on launch. When disabled (recommended), all safe standalone RCS blocks are absorbed into their parent parts.")]
         public bool autoAbsorbInternalRcsOnly = false;
+
+        [GameParameters.CustomParameterUI(
+            "Full Pre-Launch Auto-Compact (Opt-In)",
+            toolTip = "Transparently runs Stage-Safe Weld Islands (Cryo/SystemHeat loop-aware), Leaf Merge (lights/Sepratrons/batteries/radiators), Strut->Autostrut, and RCS Absorption right before launch while keeping your VAB/SPH .craft 100% untouched on Revert!")]
+        public bool enableFullPreLaunchAutoCompact = false;
+
+        [GameParameters.CustomParameterUI(
+            "Pre-Launch Compact: Convert Struts",
+            toolTip = "Also converts CModuleStrut connectors to rigidAttachment + Autostrut during Full Pre-Launch Auto-Compact (fuel lines are never touched).")]
+        public bool preLaunchCompactStruts = true;
+
+        [GameParameters.CustomParameterUI(
+            "Auto Fore/Aft RCS Zone Split",
+            toolTip = "When a long host or welded fuselage absorbs RCS nozzles separated by > 2.5 m axially (or straddling CoM), automatically splits them into separate Fore/Mid/Aft ModuleRCSFX groups so MechJeb2 RCS Balancer and BPNP Auto-Balance can throttle nose vs tail independently.")]
+        public bool enableForeAftRcsZoneSplit = true;
 
         public override void SetDifficultyPreset(GameParameters.Preset preset)
         {
@@ -100,7 +115,9 @@ namespace BestPartIsNoPart
             if (name == nameof(pawLabelTargetHz))
                 return enablePawLabelThrottle;
             if (name == nameof(autoAbsorbInternalRcsOnly))
-                return enableAutoAbsorbRcsOnLaunch;
+                return enableAutoAbsorbRcsOnLaunch || enableFullPreLaunchAutoCompact;
+            if (name == nameof(preLaunchCompactStruts))
+                return enableFullPreLaunchAutoCompact;
             return true;
         }
 

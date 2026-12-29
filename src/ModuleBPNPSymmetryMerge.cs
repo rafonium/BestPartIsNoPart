@@ -65,6 +65,7 @@ namespace BestPartIsNoPart
 
         private readonly List<MergedSlotRecord> _slots = new List<MergedSlotRecord>(8);
         private readonly BPNPPassiveScaler _passiveScaler = new BPNPPassiveScaler();
+        private readonly BPNPDepthMaskPool _depthMaskPool = new BPNPDepthMaskPool();
         private ClusterAdapterState _engineAdapters;
         private Transform[] _slotRoots;
         private bool[] _slotActiveAllOn;
@@ -191,7 +192,11 @@ namespace BestPartIsNoPart
                 PositionMergedSlotsAndCoM();
 
                 if (_hasRcs)
+                {
+                    if (HighLogic.LoadedSceneIsFlight)
+                        BPNPTransformUtils.PruneInactiveRcsTransformsInFlight(part, _slotRoots);
                     BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfallIfFlight: HighLogic.LoadedSceneIsFlight);
+                }
 
                 if (_hasLights)
                     BPNPTransformUtils.RefreshLightModules(part, _slotRoots, Mathf.RoundToInt(maxActiveLights));
@@ -205,6 +210,9 @@ namespace BestPartIsNoPart
                 }
 
                 _passiveScaler.ApplyScaling(part, mergedCount, ref appliedResourceFactor);
+
+                // Pool DepthMask materials across cloned slots AFTER ReStock ModuleRestockDepthMask.OnStart()!
+                _depthMaskPool.PoolDepthMaskAcrossSlots(part, _slotRoots);
 
                 // Flight static mesh baking for passive parts, RCS blocks, and spotlight housings (skips engines & dynamic light lenses)
                 if (HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && !_hasEngines && mergedCount >= 2)
@@ -242,6 +250,7 @@ namespace BestPartIsNoPart
                 _bakeHandle.RestoreAndDispose(destroyGameObjects: false);
                 _bakeHandle = null;
             }
+            _depthMaskPool.Dispose();
             if (_pawEventHooked)
             {
                 GameEvents.onPartActionUIShown.Remove(OnPawShown);
@@ -373,6 +382,7 @@ namespace BestPartIsNoPart
             bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
             if (wasBaked) ClearBakedMeshes();
             ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
+            _depthMaskPool.PoolDepthMaskAcrossSlots(part, _slotRoots);
             if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && !_hasEngines)
             {
                 TryBakeStaticMeshesInFlight();
@@ -551,6 +561,60 @@ namespace BestPartIsNoPart
             if (!HighLogic.LoadedSceneIsEditor || EditorLogic.fetch == null || EditorLogic.fetch.ship == null || IsMerged)
                 return 0;
             return ExecuteMergeWithParentSymmetryBroadcast(symmetryOnly);
+        }
+
+        /// <summary>
+        /// Transparent Pre-Launch leaf merge (runs right before ShipConstruction.AssembleForLaunch on unstarted parts).
+        /// Skips immediate Editor geometry rebuild &amp; ORIG_PART snapshot since AssembleForLaunch -> OnStart/OnStartFinished
+        /// builds all merged clones, colliders, scaling, lights, engines, and static mesh baking in one clean Flight pass!
+        /// </summary>
+        internal int ExecutePreLaunchMerge(ShipConstruct ship)
+        {
+            if (ship == null || part == null || part.parent == null || IsMerged) return 0;
+            List<Part> candidates = CollectEligibleCandidates(symmetryOnly: false);
+            if (candidates == null || candidates.Count == 0) return 0;
+
+            _slots.Clear();
+            Quaternion invSelfRot = Quaternion.Inverse(part.transform.rotation);
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                Part c = candidates[i];
+                if (c == null) continue;
+
+                Vector3 localPos = part.transform.InverseTransformPoint(c.transform.position);
+                Quaternion localRot = invSelfRot * c.transform.rotation;
+
+                // Aggregate resources into self BEFORE OnStart captures baselines with appliedResourceFactor = mergedCount
+                if (part.Resources != null && c.Resources != null)
+                {
+                    for (int r = 0; r < c.Resources.Count; r++)
+                    {
+                        PartResource cr = c.Resources[r];
+                        PartResource pr = part.Resources[cr.resourceName];
+                        if (pr != null)
+                        {
+                            pr.maxAmount += cr.maxAmount;
+                            pr.amount += cr.amount;
+                        }
+                    }
+                }
+
+                _slots.Add(new MergedSlotRecord
+                {
+                    LocalPos = localPos,
+                    LocalRot = localRot,
+                    OrigPartSnapshot = null
+                });
+            }
+
+            for (int i = 0; i < candidates.Count; i++)
+                BPNPTransformUtils.RemoveDetachedLeafPart(candidates[i], ship);
+
+            mergedCount = _slots.Count + 1;
+            mergedFromSymmetry = false;
+            appliedResourceFactor = mergedCount;
+            return candidates.Count;
         }
 
         internal List<Part> GetEligibleCandidatesForOptimizer(bool symmetryOnly) =>
@@ -816,7 +880,12 @@ namespace BestPartIsNoPart
                     ClusterAdapterState.ReinitGimbals(part, state);
                     ClusterAdapterState.RefreshVisualModules(part, notifyB9: true);
                 }
-                if (_hasRcs) BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfall);
+                if (_hasRcs)
+                {
+                    if (HighLogic.LoadedSceneIsFlight)
+                        BPNPTransformUtils.PruneInactiveRcsTransformsInFlight(part, _slotRoots);
+                    BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfall);
+                }
                 if (_hasLights) BPNPTransformUtils.RefreshLightModules(part, null, 0);
 
                 _passiveScaler.ApplyScaling(part, 1, ref appliedResourceFactor, explicitResourceAmounts);
@@ -835,7 +904,12 @@ namespace BestPartIsNoPart
                     ClusterAdapterState.RefreshVisualModules(part, notifyB9: true);
                     _engineAdapters.RebuildPerCloneAnimatorsAndConstraints(part, _slotRoots);
                 }
-                if (_hasRcs) BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfall);
+                if (_hasRcs)
+                {
+                    if (HighLogic.LoadedSceneIsFlight)
+                        BPNPTransformUtils.PruneInactiveRcsTransformsInFlight(part, _slotRoots);
+                    BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfall);
+                }
                 if (_hasLights) BPNPTransformUtils.RefreshLightModules(part, _slotRoots, Mathf.RoundToInt(maxActiveLights));
 
                 _passiveScaler.ApplyScaling(part, n, ref appliedResourceFactor, explicitResourceAmounts);

@@ -29,7 +29,8 @@ namespace BestPartIsNoPart
         {
             Weld = 0,
             Optimizer = 1,
-            Cluster = 2
+            Cluster = 2,
+            Rcs = 3
         }
 
         private enum OptimizerHighlightKind
@@ -147,6 +148,12 @@ namespace BestPartIsNoPart
         private int _optAbsorbableRcsHostCount;
         private int _optAutoBakeLaunchRcsCount;
         private int _optRcsMergeOverlapCount;
+
+        // --- RCS Auto-Balancer State ---
+        private RcsBalanceComMode _rcsBalComMode = RcsBalanceComMode.Mid;
+        private bool _rcsBalOptimizeAxes = true;
+        private bool _rcsBalZeroTorque = true;
+        private RcsBalanceReport _rcsBalReport;
 
         private OptimizerHighlightKind _optHighlightMode = OptimizerHighlightKind.None;
 
@@ -812,9 +819,19 @@ namespace BestPartIsNoPart
                     return;
                 }
                 if (BPNPPartSafety.IsAbsorbableRcsPart(ap, out _))
+                {
                     absorbedRcsCount++;
+                }
                 else
+                {
                     allAbsorbedAreRcs = false;
+                    if (!BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeld(uniqueRoot, ap, out string cryoErr))
+                    {
+                        _validationMsg = cryoErr ?? "Cryo/SystemHeat incompatibility.";
+                        ComputeMassPreview();
+                        return;
+                    }
+                }
             }
 
             if (rootIsRcsHostOnly && !allAbsorbedAreRcs)
@@ -1196,6 +1213,9 @@ namespace BestPartIsNoPart
 
             // Discover connected weldable chains & build Stage-Safe Auto-Compact Weld Islands
             BuildWeldableChainsAndAutoCompactPlan(passiveWeldable);
+
+            // Refresh Editor RCS Balance report (zero-GC outside craft changes)
+            _rcsBalReport = BPNPRcsBalancer.AnalyzeShip(ship, _rcsBalComMode);
         }
 
         private void BuildWeldableChainsAndAutoCompactPlan(HashSet<Part> passiveWeldable)
@@ -1282,7 +1302,8 @@ namespace BestPartIsNoPart
                     for (int i = 0; i < cur.children.Count; i++)
                     {
                         Part ch = cur.children[i];
-                        if (ch != null && compSet.Contains(ch) && !claimedForPlan.Contains(ch))
+                        if (ch != null && compSet.Contains(ch) && !claimedForPlan.Contains(ch) &&
+                            BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeld(anchor, ch, out _))
                         {
                             bfs.Add(ch);
                             bfsQ.Enqueue(ch);
@@ -2030,9 +2051,9 @@ namespace BestPartIsNoPart
 
             GUILayout.Space(4f);
 
-            // --- 3-Tab Bar + Close ---
+            // --- 4-Tab Bar + Close ---
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Part Weld", _activeTab == HudTab.Weld ? _tabActiveStyle : GUI.skin.button))
+            if (GUILayout.Button("Weld", _activeTab == HudTab.Weld ? _tabActiveStyle : GUI.skin.button))
             {
                 if (_activeTab != HudTab.Weld)
                 {
@@ -2048,7 +2069,7 @@ namespace BestPartIsNoPart
                            (_optIncludeRcsAbsorb ? _optAbsorbableRcsParts.Count : 0) +
                            (_optIncludeStruts ? _optStruts.Count : 0) +
                            (_optIncludeWelds ? _autoCompactWeldSaved : 0);
-            string optTitle = optBadge > 0 ? $"Optimizer (-{optBadge})" : "Optimizer";
+            string optTitle = optBadge > 0 ? $"Opt (-{optBadge})" : "Opt";
             if (GUILayout.Button(optTitle, _activeTab == HudTab.Optimizer ? _tabActiveStyle : GUI.skin.button))
             {
                 if (_activeTab != HudTab.Optimizer)
@@ -2071,6 +2092,19 @@ namespace BestPartIsNoPart
                     HighlightStudioEngine();
                 }
             }
+            string rcsTitle = _rcsBalReport.ModuleCount > 0 ? $"RCS ({_rcsBalReport.ActiveNozzleCount})" : "RCS";
+            if (GUILayout.Button(rcsTitle, _activeTab == HudTab.Rcs ? _tabActiveStyle : GUI.skin.button))
+            {
+                if (_activeTab != HudTab.Rcs)
+                {
+                    _activeTab = HudTab.Rcs;
+                    SetHoveredPart(null);
+                    _optHighlightMode = OptimizerHighlightKind.None;
+                    ClearAllHighlights();
+                    ShipConstruct sc = EditorLogic.fetch != null ? EditorLogic.fetch.ship : null;
+                    _rcsBalReport = BPNPRcsBalancer.AnalyzeShip(sc, _rcsBalComMode);
+                }
+            }
             if (GUILayout.Button("X", GUILayout.Width(26f)))
             {
                 CloseTool();
@@ -2086,8 +2120,10 @@ namespace BestPartIsNoPart
                 DrawWeldTab();
             else if (_activeTab == HudTab.Optimizer)
                 DrawOptimizerTab();
-            else
+            else if (_activeTab == HudTab.Cluster)
                 DrawClusterStudioTab();
+            else
+                DrawRcsBalancerTab();
 
             GUILayout.EndVertical();
             GUI.DragWindow(new Rect(0f, 0f, 10000f, 24f));
@@ -2176,7 +2212,7 @@ namespace BestPartIsNoPart
             GUILayout.Label("Stage-Aware Auto-Compact & Craft Audit (Ctrl+Z Undo)", _headerStyle);
             GUILayout.Space(2f);
 
-            // 0. Transparent Pre-Launch RCS Auto-Bake (VAB stays 100% editable!)
+            // 0. Transparent Pre-Launch Compiler (VAB stays 100% editable; Keelworks / EL supported!)
             BPNPPerformanceSettings perfSettings = BPNPPerformanceSettings.Current;
             if (perfSettings != null)
             {
@@ -2184,13 +2220,35 @@ namespace BestPartIsNoPart
                 bool nextAutoBake = GUILayout.Toggle(
                     perfSettings.enableAutoAbsorbRcsOnLaunch,
                     " Auto-Absorb RCS on Launch (VAB stays editable)");
-                if (nextAutoBake != perfSettings.enableAutoAbsorbRcsOnLaunch)
+                bool nextFullLaunch = GUILayout.Toggle(
+                    perfSettings.enableFullPreLaunchAutoCompact,
+                    " Full Pre-Launch Auto-Compact (Weld+Merge+Struts)");
+                bool nextZoneSplit = GUILayout.Toggle(
+                    perfSettings.enableForeAftRcsZoneSplit,
+                    " Auto Fore/Aft RCS Zone Split (MechJeb2-safe)");
+
+                if (nextAutoBake != perfSettings.enableAutoAbsorbRcsOnLaunch ||
+                    nextFullLaunch != perfSettings.enableFullPreLaunchAutoCompact ||
+                    nextZoneSplit != perfSettings.enableForeAftRcsZoneSplit)
                 {
                     perfSettings.enableAutoAbsorbRcsOnLaunch = nextAutoBake;
+                    perfSettings.enableFullPreLaunchAutoCompact = nextFullLaunch;
+                    perfSettings.enableForeAftRcsZoneSplit = nextZoneSplit;
                     RefreshCraftStatsAndAudit();
                 }
 
-                if (perfSettings.enableAutoAbsorbRcsOnLaunch)
+                if (perfSettings.enableFullPreLaunchAutoCompact)
+                {
+                    int estLaunchSaved = _autoCompactWeldSaved + _optAbsorbableRcsParts.Count +
+                                         Mathf.Max(0, _optMergeSaveableParts - _optRcsMergeOverlapCount) +
+                                         (perfSettings.preLaunchCompactStruts ? _optStruts.Count : 0);
+                    GUILayout.Label(
+                        estLaunchSaved > 0
+                            ? $"Pre-Launch Compact ON: ~-{estLaunchSaved} parts in Flight (VAB & EL/Keelworks ready)"
+                            : "Pre-Launch Compact ON (VAB stays editable on Revert; EL/Keelworks ready)",
+                        estLaunchSaved > 0 ? _statusOkStyle : _smallLabelStyle);
+                }
+                else if (perfSettings.enableAutoAbsorbRcsOnLaunch)
                 {
                     string scopeTag = perfSettings.autoAbsorbInternalRcsOnly ? "InternalRCS only" : "All standalone RCS";
                     string readyMsg = _optAutoBakeLaunchRcsCount > 0
@@ -2356,7 +2414,123 @@ namespace BestPartIsNoPart
             }
 
             GUILayout.Space(4f);
-            GUILayout.Label("Never crosses decouplers, docking ports, fairings, wings, wheels, or robotics.", _smallLabelStyle);
+            GUILayout.Label("Never crosses decouplers, docking ports, fairings, wings, wheels, robotics, decals, or Cryo/SystemHeat loops.", _smallLabelStyle);
+        }
+
+        private void DrawRcsBalancerTab()
+        {
+            GUILayout.Label("Smart Auto-Axis & Zero-Torque RCS Balancer", _headerStyle);
+            GUILayout.Space(2f);
+
+            if (_rcsBalReport.ModuleCount == 0)
+            {
+                GUILayout.Label("No active RCS modules found on this craft.", _statusWarnStyle);
+                GUILayout.Label("Attach standalone RCS (e.g. InternalRCS, RV-105), RCS Arrays, or absorb RCS into hosts to analyze and balance translation torque.", _smallLabelStyle);
+                return;
+            }
+
+            GUILayout.BeginVertical(_bannerStyle);
+            GUILayout.Label($"RCS Modules: {_rcsBalReport.ModuleCount}  |  Active Nozzles: {_rcsBalReport.ActiveNozzleCount}", _headerStyle);
+            GUILayout.Label($"Wet <-> Dry CoM Shift: {_rcsBalReport.CoMShiftMeters:F2} m", _smallLabelStyle);
+
+            GUIStyle tauStyle = _rcsBalReport.MaxTranslationTorqueKNm < 0.15f
+                ? _statusOkStyle
+                : (_rcsBalReport.MaxTranslationTorqueKNm < 1.0f ? _statusWarnStyle : _statusErrStyle);
+            GUILayout.Label($"Peak Parasitic Translation Torque: {_rcsBalReport.MaxTranslationTorqueKNm:F2} kN·m", tauStyle);
+            GUILayout.Label(
+                $"X (L/R): {_rcsBalReport.XForceKN:F1} kN (τ {_rcsBalReport.XTorqueKNm:F2}) | " +
+                $"Y (U/D): {_rcsBalReport.YForceKN:F1} kN (τ {_rcsBalReport.YTorqueKNm:F2}) | " +
+                $"Z (F/A): {_rcsBalReport.ZForceKN:F1} kN (τ {_rcsBalReport.ZTorqueKNm:F2})",
+                _smallLabelStyle);
+
+            string axesLine =
+                $"Authority: P:{(_rcsBalReport.HasPitch ? "OK" : "-")}  Y:{(_rcsBalReport.HasYaw ? "OK" : "-")}  R:{(_rcsBalReport.HasRoll ? "OK" : "-")}  |  " +
+                $"X:{(_rcsBalReport.HasX ? "OK" : "-")}  Y:{(_rcsBalReport.HasY ? "OK" : "-")}  Z:{(_rcsBalReport.HasZ ? "OK" : "-")}";
+            GUILayout.Label(axesLine, _smallLabelStyle);
+            GUILayout.EndVertical();
+
+            GUILayout.Space(4f);
+
+            // Target CoM selector
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Target CoM:", _smallLabelStyle, GUILayout.Width(72f));
+            DrawRcsComPill("Mid (50%)", RcsBalanceComMode.Mid);
+            DrawRcsComPill("Wet (100%)", RcsBalanceComMode.Wet);
+            DrawRcsComPill("Dry (0%)", RcsBalanceComMode.Dry);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(2f);
+            _rcsBalOptimizeAxes = GUILayout.Toggle(_rcsBalOptimizeAxes, " Smart Axis Toggles (dedicate near-CoM RCS to translation)");
+            _rcsBalZeroTorque = GUILayout.Toggle(_rcsBalZeroTorque, " Zero-Torque Translation Limiters (thrust % solver)");
+
+            if (_rcsBalReport.HasLongHostUnbalanced)
+            {
+                GUILayout.Label(
+                    "Note: A single RCS module spans both Fore & Aft of CoM. Enable 'Auto Fore/Aft RCS Zone Split' before welding/launching so nose & tail balance independently.",
+                    _statusWarnStyle);
+            }
+
+            GUILayout.Space(6f);
+
+            GUILayout.BeginHorizontal();
+            GUI.enabled = _rcsBalOptimizeAxes || _rcsBalZeroTorque;
+            if (GUILayout.Button("Auto-Balance RCS", GUILayout.Height(28f)))
+            {
+                ShipConstruct ship = EditorLogic.fetch != null ? EditorLogic.fetch.ship : null;
+                if (ship != null)
+                {
+                    EditorLogic.fetch.SetBackup();
+                    if (BPNPRcsBalancer.ApplyAutoBalance(
+                            ship, _rcsBalComMode, _rcsBalOptimizeAxes, _rcsBalZeroTorque,
+                            out RcsBalanceReport beforeR, out RcsBalanceReport afterR, out int modCount))
+                    {
+                        _rcsBalReport = afterR;
+                        GameEvents.onEditorShipModified.Fire(ship);
+                        ScreenMessages.PostScreenMessage(
+                            $"[BPNP RCS] Balanced {modCount} module{(modCount == 1 ? "" : "s")}: residual torque {beforeR.MaxTranslationTorqueKNm:F2} -> {afterR.MaxTranslationTorqueKNm:F2} kN·m (Ctrl+Z to undo).",
+                            4.5f,
+                            ScreenMessageStyle.UPPER_CENTER);
+                    }
+                    else
+                    {
+                        ScreenMessages.PostScreenMessage("[BPNP RCS] Already optimally balanced for selected CoM.", 3f, ScreenMessageStyle.UPPER_CENTER);
+                    }
+                }
+            }
+            GUI.enabled = true;
+
+            if (GUILayout.Button("Reset 100%", GUILayout.Width(86f), GUILayout.Height(28f)))
+            {
+                ShipConstruct ship = EditorLogic.fetch != null ? EditorLogic.fetch.ship : null;
+                if (ship != null)
+                {
+                    EditorLogic.fetch.SetBackup();
+                    int reset = BPNPRcsBalancer.ResetAllRcsToDefault(ship);
+                    _rcsBalReport = BPNPRcsBalancer.AnalyzeShip(ship, _rcsBalComMode);
+                    if (reset > 0)
+                    {
+                        GameEvents.onEditorShipModified.Fire(ship);
+                        ScreenMessages.PostScreenMessage($"[BPNP RCS] Reset {reset} RCS module{(reset == 1 ? "" : "s")} to 100% / all axes.", 3f, ScreenMessageStyle.UPPER_CENTER);
+                    }
+                }
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+            GUILayout.Label("Static Editor solver (0.000 ms Flight CPU). Complements MechJeb2 RCS Balancer & preserves all settings through Launch Auto-Bake.", _smallLabelStyle);
+        }
+
+        private void DrawRcsComPill(string label, RcsBalanceComMode mode)
+        {
+            if (GUILayout.Button(label, _rcsBalComMode == mode ? _tabActiveStyle : GUI.skin.button))
+            {
+                if (_rcsBalComMode != mode)
+                {
+                    _rcsBalComMode = mode;
+                    ShipConstruct sc = EditorLogic.fetch != null ? EditorLogic.fetch.ship : null;
+                    _rcsBalReport = BPNPRcsBalancer.AnalyzeShip(sc, _rcsBalComMode);
+                }
+            }
         }
 
         private void DrawClusterStudioTab()

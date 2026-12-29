@@ -111,6 +111,7 @@ namespace BestPartIsNoPart
         #region Runtime State
 
         private readonly BPNPPassiveScaler _scaler = new BPNPPassiveScaler();
+        private readonly BPNPDepthMaskPool _depthMaskPool = new BPNPDepthMaskPool();
         private Transform[] _slotRoots;
         private Vector3 _baseCoMOffset;
         private bool _baseCoMCaptured;
@@ -200,9 +201,16 @@ namespace BestPartIsNoPart
             {
                 ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
                 PositionSlotsAndCoM();
+                // Prune inactive variant thruster transforms (e.g. InternalRCS 5 unused angles) BEFORE FindThrusters & Waterfall!
+                if (HighLogic.LoadedSceneIsFlight)
+                    BPNPTransformUtils.PruneInactiveRcsTransformsInFlight(part, _slotRoots);
                 // Ensure RCS & Waterfall bound all cloned thrusterTransforms cleanly
                 BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfallIfFlight: HighLogic.LoadedSceneIsFlight);
                 _scaler.ApplyScaling(part, TotalBlockCount, ref appliedResourceFactor);
+
+                // Pool DepthMask materials across cloned slots AFTER ReStock ModuleRestockDepthMask.OnStart() so
+                // BPNPStaticMeshBaker collapses all recessed InternalRCS interiors into 1 draw call!
+                _depthMaskPool.PoolDepthMaskAcrossSlots(part, _slotRoots);
 
                 // Flight static mesh baking: 16-32 identical RCS blocks -> 1 draw call (G-Buffer + Shadow Pass)
                 if (HighLogic.LoadedSceneIsFlight && bakeStaticMeshes)
@@ -224,6 +232,7 @@ namespace BestPartIsNoPart
                 _bakeHandle.RestoreAndDispose(destroyGameObjects: false);
                 _bakeHandle = null;
             }
+            _depthMaskPool.Dispose();
             if (_editorEventHooked)
             {
                 GameEvents.onEditorPartEvent.Remove(OnEditorPartEvent);
@@ -333,6 +342,7 @@ namespace BestPartIsNoPart
             bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
             if (wasBaked) ClearBakedMeshes();
             ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
+            _depthMaskPool.PoolDepthMaskAcrossSlots(part, _slotRoots);
             if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes)
             {
                 TryBakeStaticMeshesInFlight();
@@ -422,6 +432,8 @@ namespace BestPartIsNoPart
                 PositionSlotsAndCoM();
                 BPNPTransformUtils.ApplyUniformColliderLod(_slotRoots, optimizeColliders, 5);
                 _scaler.ApplyScaling(part, total, ref appliedResourceFactor);
+                if (HighLogic.LoadedSceneIsFlight)
+                    BPNPTransformUtils.PruneInactiveRcsTransformsInFlight(part, _slotRoots);
                 BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfallIfFlight: reinitWaterfall);
                 ClusterAdapterState.RefreshVisualModules(part, notifyB9: true);
             }

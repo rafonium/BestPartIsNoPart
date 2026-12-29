@@ -55,14 +55,27 @@ namespace BestPartIsNoPart
         public static FieldInfo SdmMeshRenderQueue;
         public static FieldInfo SdmMaskRenderQueue;
 
-        // SystemHeat
+        // SystemHeat & CryoTanks
         public static Type SystemHeatEngineType;
         public static FieldInfo ShEngineSystemPower;
         public static Type SystemHeatType;
         public static FieldInfo ShVolume;
+        public static FieldInfo ShCurrentLoopId;
         public static Type SystemHeatRadiatorType;
         public static FieldInfo ShRadTempCurve;
         public static FieldInfo ShRadConvectiveArea;
+        public static Type CryoTankType;
+        public static FieldInfo CryoCoolingEnabled;
+        public static Type ShCryoTankType;
+        public static FieldInfo ShCryoCoolingEnabled;
+
+        // ProceduralParts, ProceduralFairings & TexturesUnlimited
+        public static Type ProceduralPartType;
+        public static Type ProceduralFairingBaseType;
+        public static Type ProceduralFairingSideType;
+        public static Type TuTextureSwitchType;
+        public static Type TuRecolorGuiType;
+        public static Type TuPartVariantType;
 
         // DeployableEngines
         public static Type AdvLookAtType;
@@ -197,7 +210,10 @@ namespace BestPartIsNoPart
 
             SystemHeatType = AccessTools.TypeByName("SystemHeat.ModuleSystemHeat");
             if (SystemHeatType != null)
+            {
                 ShVolume = SystemHeatType.GetField("volume", any);
+                ShCurrentLoopId = SystemHeatType.GetField("currentLoopID", any);
+            }
 
             SystemHeatRadiatorType = AccessTools.TypeByName("SystemHeat.ModuleSystemHeatRadiator");
             if (SystemHeatRadiatorType != null)
@@ -205,6 +221,21 @@ namespace BestPartIsNoPart
                 ShRadTempCurve = SystemHeatRadiatorType.GetField("temperatureCurve", any);
                 ShRadConvectiveArea = SystemHeatRadiatorType.GetField("convectiveArea", any);
             }
+
+            CryoTankType = AccessTools.TypeByName("SimpleBoiloff.ModuleCryoTank");
+            if (CryoTankType != null)
+                CryoCoolingEnabled = CryoTankType.GetField("CoolingEnabled", any);
+
+            ShCryoTankType = AccessTools.TypeByName("SystemHeat.ModuleSystemHeatCryoTank");
+            if (ShCryoTankType != null)
+                ShCryoCoolingEnabled = ShCryoTankType.GetField("CoolingEnabled", any);
+
+            ProceduralPartType = AccessTools.TypeByName("ProceduralParts.ProceduralPart");
+            ProceduralFairingBaseType = AccessTools.TypeByName("Keramzit.ProceduralFairingBase");
+            ProceduralFairingSideType = AccessTools.TypeByName("Keramzit.ProceduralFairingSide");
+            TuTextureSwitchType = AccessTools.TypeByName("KSPShaderTools.KSPTextureSwitch");
+            TuRecolorGuiType = AccessTools.TypeByName("KSPShaderTools.SSTURecolorGUI");
+            TuPartVariantType = AccessTools.TypeByName("KSPShaderTools.TUPartVariant");
 
             // DeployableEngines
             AdvLookAtType = AccessTools.TypeByName("DeployableEngines.ModuleAdvancedLookAtConstraint");
@@ -389,6 +420,55 @@ namespace BestPartIsNoPart
             }
 
             return false;
+        }
+
+        public static bool TryGetSystemHeatInfo(Part part, out int loopId, out float volume, out PartModule shModule)
+        {
+            loopId = -1;
+            volume = 0f;
+            shModule = null;
+            if (part == null || part.Modules == null) return false;
+            EnsureInitialized();
+            if (SystemHeatType == null) return false;
+
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                PartModule pm = part.Modules[i];
+                if (pm == null || !SystemHeatType.IsAssignableFrom(pm.GetType())) continue;
+                shModule = pm;
+                if (ShCurrentLoopId != null && ShCurrentLoopId.GetValue(pm) is int lid) loopId = lid;
+                if (ShVolume != null && ShVolume.GetValue(pm) is float vol) volume = vol;
+                return true;
+            }
+            return false;
+        }
+
+        public static bool TryGetCryoInfo(Part part, out bool hasSimpleCryo, out bool hasShCryo, out bool coolingEnabled)
+        {
+            hasSimpleCryo = false;
+            hasShCryo = false;
+            coolingEnabled = true;
+            if (part == null || part.Modules == null) return false;
+            EnsureInitialized();
+            if (CryoTankType == null && ShCryoTankType == null) return false;
+
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                PartModule pm = part.Modules[i];
+                if (pm == null) continue;
+                Type t = pm.GetType();
+                if (ShCryoTankType != null && ShCryoTankType.IsAssignableFrom(t))
+                {
+                    hasShCryo = true;
+                    if (ShCryoCoolingEnabled != null && ShCryoCoolingEnabled.GetValue(pm) is bool ce) coolingEnabled = ce;
+                }
+                else if (CryoTankType != null && CryoTankType.IsAssignableFrom(t))
+                {
+                    hasSimpleCryo = true;
+                    if (CryoCoolingEnabled != null && CryoCoolingEnabled.GetValue(pm) is bool ce) coolingEnabled = ce;
+                }
+            }
+            return hasSimpleCryo || hasShCryo;
         }
     }
 
