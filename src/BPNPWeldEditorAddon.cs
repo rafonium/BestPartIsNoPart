@@ -38,7 +38,8 @@ namespace BestPartIsNoPart
             Mergeable = 1,
             Struts = 2,
             RcsSymmetry = 3,
-            AutoCompactPreview = 4
+            AutoCompactPreview = 4,
+            AbsorbableRcs = 5
         }
 
         private enum PresetCategory
@@ -88,6 +89,7 @@ namespace BestPartIsNoPart
         private bool _autoIncludeSameParentSymmetry = true;
         private bool _optIncludeStruts = true;
         private bool _optIncludeWelds = true;
+        private bool _optIncludeRcsAbsorb = true;
         private bool _pickLockActive;
         private bool _hudLockActive;
 
@@ -140,6 +142,11 @@ namespace BestPartIsNoPart
         private readonly List<Part> _optRcsSymParts = new List<Part>(16);
         private int _optRcsGroupCount;
         private int _optRcsPotentialSaved;
+
+        private readonly List<Part> _optAbsorbableRcsParts = new List<Part>(24);
+        private int _optAbsorbableRcsHostCount;
+        private int _optAutoBakeLaunchRcsCount;
+        private int _optRcsMergeOverlapCount;
 
         private OptimizerHighlightKind _optHighlightMode = OptimizerHighlightKind.None;
 
@@ -466,7 +473,14 @@ namespace BestPartIsNoPart
                 _hoverAnchorKind = string.Empty;
                 _hoverReason = $"Already welded ({w.WeldedPartCount} parts) — click to Unweld";
             }
-            else if (BPNPPartSafety.IsWeldAbsorbablePart(p, out string absReason))
+            else if (BPNPPartSafety.IsAbsorbableRcsPart(p, out _))
+            {
+                _hoverEligible = true;
+                _hoverIsSpecialAnchor = false;
+                _hoverAnchorKind = "Absorbable RCS";
+                _hoverReason = string.Empty;
+            }
+            else if (BPNPPartSafety.IsWeldEligiblePart(p, out string absReason))
             {
                 _hoverIsSpecialAnchor = false;
                 _hoverAnchorKind = string.Empty;
@@ -499,6 +513,13 @@ namespace BestPartIsNoPart
                     _hoverReason = string.Empty;
                 }
             }
+            else if (BPNPPartSafety.IsRcsHostOnlyAnchorPart(p))
+            {
+                _hoverEligible = true;
+                _hoverIsSpecialAnchor = true;
+                _hoverAnchorKind = "RCS Host-Only";
+                _hoverReason = string.Empty;
+            }
             else
             {
                 _hoverEligible = false;
@@ -521,9 +542,13 @@ namespace BestPartIsNoPart
                 return;
             }
 
-            bool isAnchorOnly = BPNPPartSafety.IsAnchorOnlyPart(clicked);
-            if (!BPNPPartSafety.IsWeldAnchorEligiblePart(clicked, out string reason) || weldMod == null)
+            bool isAbsorbableRcs = BPNPPartSafety.IsAbsorbableRcsPart(clicked, out _);
+            bool isSpecialAnchor = BPNPPartSafety.IsAnchorOnlyPart(clicked) || BPNPPartSafety.IsRcsHostOnlyAnchorPart(clicked);
+            bool canSelect = isAbsorbableRcs ||
+                             (weldMod != null && BPNPPartSafety.IsRcsHostAnchorEligiblePart(clicked, out _, allowAlreadyWelded: false));
+            if (!canSelect)
             {
+                BPNPPartSafety.IsWeldAnchorEligiblePart(clicked, out string reason);
                 ScreenMessages.PostScreenMessage("[BPNP Weld] Cannot select: " + (reason ?? "Part not weldable"), 2.5f, ScreenMessageStyle.UPPER_CENTER);
                 return;
             }
@@ -534,7 +559,7 @@ namespace BestPartIsNoPart
             if (removing)
             {
                 RemoveSelected(clicked);
-                if (!isAnchorOnly && _autoIncludeSameParentSymmetry && clicked.symmetryCounterparts != null)
+                if (!isSpecialAnchor && _autoIncludeSameParentSymmetry && clicked.symmetryCounterparts != null)
                 {
                     for (int i = 0; i < clicked.symmetryCounterparts.Count; i++)
                     {
@@ -547,14 +572,14 @@ namespace BestPartIsNoPart
             else
             {
                 AddSelected(clicked);
-                if (!isAnchorOnly && _autoIncludeSameParentSymmetry && clicked.symmetryCounterparts != null)
+                if (!isSpecialAnchor && _autoIncludeSameParentSymmetry && clicked.symmetryCounterparts != null)
                 {
                     for (int i = 0; i < clicked.symmetryCounterparts.Count; i++)
                     {
                         Part cp = clicked.symmetryCounterparts[i];
                         if (cp != null && cp.parent == clicked.parent &&
-                            BPNPPartSafety.IsWeldAbsorbablePart(cp, out _) &&
-                            cp.FindModuleImplementing<ModuleBPNPWeld>() != null)
+                            (BPNPPartSafety.IsAbsorbableRcsPart(cp, out _) ||
+                             (BPNPPartSafety.IsWeldEligiblePart(cp, out _) && cp.FindModuleImplementing<ModuleBPNPWeld>() != null)))
                         {
                             AddSelected(cp);
                         }
@@ -587,6 +612,16 @@ namespace BestPartIsNoPart
         {
             if (_selectedList.Count == 0) return;
 
+            bool hasRcsHostOnlyRoot = false;
+            for (int i = 0; i < _selectedList.Count; i++)
+            {
+                if (BPNPPartSafety.IsRcsHostOnlyAnchorPart(_selectedList[i]))
+                {
+                    hasRcsHostOnlyRoot = true;
+                    break;
+                }
+            }
+
             var queue = new Queue<Part>(_selectedList);
             int added = 0;
 
@@ -595,26 +630,43 @@ namespace BestPartIsNoPart
                 Part cur = queue.Dequeue();
                 if (cur == null) continue;
 
-                // Never climb upward past a Crewed or Probe Anchor-Only root (it must stay the root Anchor!)
-                if (!BPNPPartSafety.IsAnchorOnlyPart(cur) &&
-                    cur.parent != null && !_selectedSet.Contains(cur.parent) && IsFloodFillCandidate(cur.parent))
+                bool curIsRcsHostOnly = BPNPPartSafety.IsRcsHostOnlyAnchorPart(cur);
+                bool curIsAnchorOnly = BPNPPartSafety.IsAnchorOnlyPart(cur);
+
+                // Never climb upward past a Crewed, Probe, or RCS-Host-Only root (it must stay the root Anchor!)
+                if (!curIsAnchorOnly && !curIsRcsHostOnly && !hasRcsHostOnlyRoot &&
+                    cur.parent != null && !_selectedSet.Contains(cur.parent) && IsFloodFillPassiveCandidate(cur.parent))
                 {
                     AddSelected(cur.parent);
                     queue.Enqueue(cur.parent);
                     added++;
                 }
 
-                // Always expand downward into safe passive uncrewed children
+                // Expand downward into safe children (RCS-Host-Only anchors absorb ONLY standalone RCS children!)
                 if (cur.children != null)
                 {
                     for (int i = 0; i < cur.children.Count; i++)
                     {
                         Part ch = cur.children[i];
                         if (ch == null || _selectedSet.Contains(ch)) continue;
-                        if (IsFloodFillCandidate(ch))
+
+                        if (curIsRcsHostOnly || hasRcsHostOnlyRoot)
+                        {
+                            if (BPNPPartSafety.IsAbsorbableRcsPart(ch, out _))
+                            {
+                                AddSelected(ch);
+                                added++;
+                            }
+                        }
+                        else if (IsFloodFillPassiveCandidate(ch))
                         {
                             AddSelected(ch);
                             queue.Enqueue(ch);
+                            added++;
+                        }
+                        else if (BPNPPartSafety.IsAbsorbableRcsPart(ch, out _) && (ch.children == null || ch.children.Count == 0))
+                        {
+                            AddSelected(ch);
                             added++;
                         }
                     }
@@ -628,12 +680,14 @@ namespace BestPartIsNoPart
             }
         }
 
-        private static bool IsFloodFillCandidate(Part p)
+        private static bool IsFloodFillPassiveCandidate(Part p)
         {
             return p != null &&
-                   BPNPPartSafety.IsWeldAbsorbablePart(p, out _) &&
+                   BPNPPartSafety.IsWeldEligiblePart(p, out _) &&
                    p.FindModuleImplementing<ModuleBPNPWeld>() != null;
         }
+
+        private static bool IsFloodFillCandidate(Part p) => IsFloodFillPassiveCandidate(p);
 
         private void RevalidateSelection()
         {
@@ -648,19 +702,28 @@ namespace BestPartIsNoPart
 
             if (_selectedList.Count == 0)
             {
-                _validationMsg = "Click structural/tank/RW/RTG parts (or Crewed/Probe Anchor).";
+                _validationMsg = "Click structural/tank/RW/RTG/RCS parts (or Crewed/Probe/RCS Host Anchor).";
                 return;
             }
 
             if (_selectedList.Count < 2)
             {
                 _anchorPart = _selectedList[0];
-                _anchorIsSpecial = BPNPPartSafety.IsAnchorOnlyPart(_anchorPart);
-                _anchorKindTag = _anchorIsSpecial ? (_anchorPart.CrewCapacity > 0 ? "Crewed Anchor-Only" : "Probe Anchor-Only") : string.Empty;
+                bool isRcsHost = BPNPPartSafety.IsRcsHostOnlyAnchorPart(_anchorPart);
+                bool isCmdAnchor = BPNPPartSafety.IsAnchorOnlyPart(_anchorPart);
+                _anchorIsSpecial = isCmdAnchor || isRcsHost;
+                _anchorKindTag = isCmdAnchor
+                    ? (_anchorPart.CrewCapacity > 0 ? "Crewed Anchor-Only" : "Probe Anchor-Only")
+                    : (isRcsHost ? "RCS Host-Only" : string.Empty);
                 ComputeMassPreview();
-                _validationMsg = _anchorIsSpecial
-                    ? $"{_anchorKindTag} selected! Click '+ Connected Safe' or passive neighbors."
-                    : "Select at least 2 connected parts.";
+                if (BPNPPartSafety.IsAbsorbableRcsPart(_anchorPart, out _))
+                    _validationMsg = "RCS part selected — also click its parent host part as Anchor.";
+                else if (isRcsHost)
+                    _validationMsg = "RCS Host-Only Anchor selected! Click '+ Connected Safe' or attached RCS.";
+                else if (isCmdAnchor)
+                    _validationMsg = $"{_anchorKindTag} selected! Click '+ Connected Safe' or attached passive/RCS parts.";
+                else
+                    _validationMsg = "Select at least 2 connected parts.";
                 return;
             }
 
@@ -686,10 +749,21 @@ namespace BestPartIsNoPart
             }
 
             _anchorPart = uniqueRoot;
-            _anchorIsSpecial = BPNPPartSafety.IsAnchorOnlyPart(uniqueRoot);
-            _anchorKindTag = _anchorIsSpecial ? (uniqueRoot.CrewCapacity > 0 ? "Crewed Anchor-Only" : "Probe Anchor-Only") : string.Empty;
+            bool rootIsRcsHostOnly = BPNPPartSafety.IsRcsHostOnlyAnchorPart(uniqueRoot);
+            bool rootIsCmdAnchor = BPNPPartSafety.IsAnchorOnlyPart(uniqueRoot);
+            _anchorIsSpecial = rootIsCmdAnchor || rootIsRcsHostOnly;
+            _anchorKindTag = rootIsCmdAnchor
+                ? (uniqueRoot.CrewCapacity > 0 ? "Crewed Anchor-Only" : "Probe Anchor-Only")
+                : (rootIsRcsHostOnly ? "RCS Host-Only" : string.Empty);
 
-            if (!BPNPPartSafety.IsWeldAnchorEligiblePart(uniqueRoot, out string rootErr) ||
+            if (BPNPPartSafety.IsAbsorbableRcsPart(uniqueRoot, out _))
+            {
+                _validationMsg = "RCS block cannot be the Anchor — select its parent host part too.";
+                ComputeMassPreview();
+                return;
+            }
+
+            if (!BPNPPartSafety.IsRcsHostAnchorEligiblePart(uniqueRoot, out string rootErr, allowAlreadyWelded: false) ||
                 uniqueRoot.FindModuleImplementing<ModuleBPNPWeld>() == null)
             {
                 _validationMsg = "Invalid Anchor: " + (rootErr ?? "lacks ModuleBPNPWeld");
@@ -723,24 +797,37 @@ namespace BestPartIsNoPart
                 return;
             }
 
-            // Enforce Crewed/Probe Anchor-Only invariant: every absorbed part MUST be uncrewed passive!
+            // Enforce Anchor invariants: every absorbed part must be absorbable; RCS-Host-Only absorbs ONLY RCS!
+            bool allAbsorbedAreRcs = true;
+            int absorbedRcsCount = 0;
             for (int i = 0; i < _absorbedBfs.Count; i++)
             {
                 Part ap = _absorbedBfs[i];
                 if (!BPNPPartSafety.IsWeldAbsorbablePart(ap, out string absErr))
                 {
-                    _validationMsg = BPNPPartSafety.IsAnchorOnlyPart(ap)
+                    _validationMsg = (BPNPPartSafety.IsAnchorOnlyPart(ap) || BPNPPartSafety.IsRcsHostOnlyAnchorPart(ap))
                         ? $"'{ap.partInfo.title}' can only be Anchor (root), not absorbed."
                         : $"Cannot absorb '{ap.partInfo.title}': {absErr}";
                     ComputeMassPreview();
                     return;
                 }
+                if (BPNPPartSafety.IsAbsorbableRcsPart(ap, out _))
+                    absorbedRcsCount++;
+                else
+                    allAbsorbedAreRcs = false;
+            }
+
+            if (rootIsRcsHostOnly && !allAbsorbedAreRcs)
+            {
+                _validationMsg = $"'{uniqueRoot.partInfo.title}' is RCS Host-Only (select only RCS children).";
+                ComputeMassPreview();
+                return;
             }
 
             // Symmetry consistency check
             if (_anchorPart.symmetryCounterparts != null && _anchorPart.symmetryCounterparts.Count > 0)
             {
-                var branches = TryBuildSymmetricBranches(_anchorPart, _absorbedBfs, _selectedSet);
+                var branches = TryBuildSymmetricBranches(_anchorPart, _absorbedBfs, _selectedSet, allAbsorbedAreRcs);
                 if (branches != null)
                 {
                     _cachedSymBranches = branches.Count;
@@ -774,12 +861,17 @@ namespace BestPartIsNoPart
             ComputeMassPreview();
             _selectionValid = true;
             int totalSaved = _absorbedBfs.Count * _cachedSymBranches;
-            string anchorNote = _anchorIsSpecial
-                ? (_anchorPart.CrewCapacity > 0 ? " [Crewed Anchor: IVA & hatches kept]" : " [Probe Anchor: Command & SAS kept]")
-                : string.Empty;
+            string anchorNote = string.Empty;
+            if (rootIsCmdAnchor)
+                anchorNote = _anchorPart.CrewCapacity > 0 ? " [Crewed Anchor]" : " [Probe Anchor]";
+            else if (rootIsRcsHostOnly)
+                anchorNote = " [RCS Host]";
+            if (absorbedRcsCount > 0)
+                anchorNote += $" [+{absorbedRcsCount} RCS]";
+
             _validationMsg = _cachedSymBranches > 1
                 ? $"Ready! {_cachedSymBranches}x symmetric branches (-{totalSaved} parts){anchorNote}"
-                : $"Ready! {_selectedList.Count} -> 1 part (-{_absorbedBfs.Count} parts & joints){anchorNote}";
+                : $"Ready! {_selectedList.Count} -> 1 part (-{_absorbedBfs.Count} parts){anchorNote}";
         }
 
         private void ComputeMassPreview()
@@ -798,7 +890,11 @@ namespace BestPartIsNoPart
             _cachedTotalMass = tot;
         }
 
-        private static List<Tuple<Part, List<Part>>> TryBuildSymmetricBranches(Part primaryAnchor, List<Part> primaryAbsorbed, HashSet<Part> primarySet)
+        private static List<Tuple<Part, List<Part>>> TryBuildSymmetricBranches(
+            Part primaryAnchor,
+            List<Part> primaryAbsorbed,
+            HashSet<Part> primarySet,
+            bool rcsOnlyBranches = false)
         {
             var anchors = new List<Part> { primaryAnchor };
             for (int i = 0; i < primaryAnchor.symmetryCounterparts.Count; i++)
@@ -816,8 +912,10 @@ namespace BestPartIsNoPart
             for (int b = 1; b < anchors.Count; b++)
             {
                 Part branchAnchor = anchors[b];
-                if (branchAnchor.FindModuleImplementing<ModuleBPNPWeld>() == null ||
-                    !BPNPPartSafety.IsWeldAnchorEligiblePart(branchAnchor, out _))
+                bool anchorOk = rcsOnlyBranches
+                    ? BPNPPartSafety.IsRcsHostAnchorEligiblePart(branchAnchor, out _, allowAlreadyWelded: false)
+                    : BPNPPartSafety.IsWeldAnchorEligiblePart(branchAnchor, out _);
+                if (branchAnchor.FindModuleImplementing<ModuleBPNPWeld>() == null || !anchorOk)
                     return null;
 
                 var branchParts = new List<Part>(primaryAbsorbed.Count);
@@ -858,11 +956,15 @@ namespace BestPartIsNoPart
             if (!_selectionValid || _anchorPart == null || _absorbedBfs.Count == 0) return;
             if (EditorLogic.fetch == null || EditorLogic.fetch.ship == null) return;
 
+            bool allRcs = true;
+            for (int i = 0; i < _absorbedBfs.Count; i++)
+                if (!BPNPPartSafety.IsAbsorbableRcsPart(_absorbedBfs[i], out _)) { allRcs = false; break; }
+
             ShipConstruct ship = EditorLogic.fetch.ship;
             List<Tuple<Part, List<Part>>> branches;
             if (_anchorPart.symmetryCounterparts != null && _anchorPart.symmetryCounterparts.Count > 0)
             {
-                branches = TryBuildSymmetricBranches(_anchorPart, _absorbedBfs, _selectedSet);
+                branches = TryBuildSymmetricBranches(_anchorPart, _absorbedBfs, _selectedSet, allRcs);
                 if (branches == null) return;
             }
             else
@@ -929,6 +1031,10 @@ namespace BestPartIsNoPart
             _optRcsSymParts.Clear();
             _optRcsGroupCount = 0;
             _optRcsPotentialSaved = 0;
+            _optAbsorbableRcsParts.Clear();
+            _optAbsorbableRcsHostCount = 0;
+            _optAutoBakeLaunchRcsCount = 0;
+            _optRcsMergeOverlapCount = 0;
 
             RefreshStudioEngineList();
 
@@ -941,6 +1047,10 @@ namespace BestPartIsNoPart
             var visitedMerge = new HashSet<Part>();
             var visitedRcs = new HashSet<Part>();
             var passiveWeldable = new HashSet<Part>();
+            var rcsHostsSeen = new HashSet<Part>();
+            var mergeSavedPartsSet = new HashSet<Part>();
+            BPNPPerformanceSettings perfSettings = BPNPPerformanceSettings.Current;
+            bool launchInternalOnly = perfSettings != null && perfSettings.autoAbsorbInternalRcsOnly;
 
             for (int i = 0; i < parts.Count; i++)
             {
@@ -1011,6 +1121,7 @@ namespace BestPartIsNoPart
                             {
                                 visitedMerge.Add(cands[c]);
                                 _optMergeHighlightParts.Add(cands[c]);
+                                mergeSavedPartsSet.Add(cands[c]);
                             }
                         }
                     }
@@ -1046,9 +1157,28 @@ namespace BestPartIsNoPart
                     }
                 }
 
-                // 5. Optimizer Audit: Passive Weldable Pool
+                // 5. Optimizer Audit: Standalone Leaf RCS -> Host Absorption (including InternalRCS!)
+                if (p.parent != null && (p.children == null || p.children.Count == 0) &&
+                    BPNPPartSafety.IsAbsorbableRcsPart(p, out _) &&
+                    BPNPPartSafety.IsRcsHostAnchorEligiblePart(p.parent, out _, allowAlreadyWelded: true) &&
+                    p.parent.FindModuleImplementing<ModuleBPNPWeld>() != null)
+                {
+                    _optAbsorbableRcsParts.Add(p);
+                    rcsHostsSeen.Add(p.parent);
+                    if (!launchInternalOnly || BPNPPartSafety.IsInternalOrFlushRcsPart(p))
+                        _optAutoBakeLaunchRcsCount++;
+                }
+
+                // 6. Optimizer Audit: Passive Weldable Pool
                 if (IsFloodFillCandidate(p))
                     passiveWeldable.Add(p);
+            }
+
+            _optAbsorbableRcsHostCount = rcsHostsSeen.Count;
+            for (int i = 0; i < _optAbsorbableRcsParts.Count; i++)
+            {
+                if (mergeSavedPartsSet.Contains(_optAbsorbableRcsParts[i]))
+                    _optRcsMergeOverlapCount++;
             }
 
             // Build breakdown string once
@@ -1336,6 +1466,68 @@ namespace BestPartIsNoPart
             }
         }
 
+        private int RunAbsorbAllStandaloneRcs(ShipConstruct ship, bool createUndoBackup)
+        {
+            if (ship == null || ship.Parts == null) return 0;
+
+            var hostToRcs = new Dictionary<Part, List<Part>>(8);
+            var hostOrder = new List<Part>(8);
+
+            for (int i = 0; i < ship.Parts.Count; i++)
+            {
+                Part p = ship.Parts[i];
+                if (p == null || p.parent == null) continue;
+                if (p.children != null && p.children.Count > 0) continue;
+                if (!BPNPPartSafety.IsAbsorbableRcsPart(p, out _)) continue;
+
+                Part host = p.parent;
+                if (host == null || !ship.Contains(host)) continue;
+                if (!BPNPPartSafety.IsRcsHostAnchorEligiblePart(host, out _, allowAlreadyWelded: true)) continue;
+                if (host.FindModuleImplementing<ModuleBPNPWeld>() == null) continue;
+
+                if (!hostToRcs.TryGetValue(host, out List<Part> list))
+                {
+                    list = new List<Part>(8);
+                    hostToRcs[host] = list;
+                    hostOrder.Add(host);
+                }
+                list.Add(p);
+            }
+
+            if (hostOrder.Count == 0) return 0;
+
+            ClearAllHighlights();
+            if (createUndoBackup && EditorLogic.fetch != null)
+                EditorLogic.fetch.SetBackup();
+
+            int totalAbsorbed = 0;
+            for (int h = 0; h < hostOrder.Count; h++)
+            {
+                Part host = hostOrder[h];
+                List<Part> rcsList = hostToRcs[host];
+                if (host == null || !ship.Contains(host) || rcsList == null || rcsList.Count == 0) continue;
+
+                var liveList = new List<Part>(rcsList.Count);
+                for (int r = 0; r < rcsList.Count; r++)
+                {
+                    Part rp = rcsList[r];
+                    if (rp != null && ship.Contains(rp) && rp.parent == host &&
+                        (rp.children == null || rp.children.Count == 0) &&
+                        BPNPPartSafety.IsAbsorbableRcsPart(rp, out _))
+                    {
+                        liveList.Add(rp);
+                    }
+                }
+                if (liveList.Count == 0) continue;
+
+                var hostWeld = host.FindModuleImplementing<ModuleBPNPWeld>();
+                if (hostWeld != null && hostWeld.AppendAbsorbedRcsParts(liveList, ship, isPreLaunch: false, out _))
+                    totalAbsorbed += liveList.Count;
+            }
+
+            return totalAbsorbed;
+        }
+
         private void RunAutoCompactEntireShip()
         {
             if (EditorLogic.fetch == null || EditorLogic.fetch.ship == null) return;
@@ -1344,7 +1536,8 @@ namespace BestPartIsNoPart
             bool hasMerge = _optMergeSaveableParts > 0;
             bool hasStruts = _optIncludeStruts && _optStruts.Count > 0;
             bool hasWelds = _optIncludeWelds && _autoCompactIslands.Count > 0;
-            if (!hasMerge && !hasStruts && !hasWelds) return;
+            bool hasRcsAbsorb = _optIncludeRcsAbsorb && _optAbsorbableRcsParts.Count > 0;
+            if (!hasMerge && !hasStruts && !hasWelds && !hasRcsAbsorb) return;
 
             ClearAllHighlights();
             _optHighlightMode = OptimizerHighlightKind.None;
@@ -1373,7 +1566,7 @@ namespace BestPartIsNoPart
                         for (int k = 0; k < abs.Count; k++)
                         {
                             Part ap = abs[k];
-                            if (ap != null && ship.Contains(ap) && BPNPPartSafety.IsWeldAbsorbablePart(ap, out _))
+                            if (ap != null && ship.Contains(ap) && BPNPPartSafety.IsWeldEligiblePart(ap, out _))
                                 liveAbs.Add(ap);
                         }
                         if (liveAbs.Count == 0) continue;
@@ -1384,18 +1577,22 @@ namespace BestPartIsNoPart
                 }
             }
 
-            // Then merge all remaining safe leaf groups (lights, Sepratrons, radial RCS, static radiators/antennas,
-            // plus any radial batteries on non-weldable parents) and convert struts!
+            // Absorb standalone RCS blocks (including InternalRCS!) straight into their host parts
+            // (including newly-welded tanks/pods/cargo bays/lifting fuselages -> 0 RCS parts left!)
+            int rcsAbsorbed = hasRcsAbsorb ? RunAbsorbAllStandaloneRcs(ship, createUndoBackup: false) : 0;
+
+            // Then merge all remaining safe leaf groups (lights, Sepratrons, static radiators/antennas,
+            // plus any RCS on non-host parents) and convert struts!
             int merged = RunMergeAllSafeLeafGroups(ship, createUndoBackup: false);
             int struts = hasStruts ? RunConvertStrutsToAutostrut(ship, createUndoBackup: false) : 0;
 
-            int total = merged + struts + welded;
+            int total = merged + struts + welded + rcsAbsorbed;
             if (total > 0)
             {
                 GameEvents.onEditorShipModified.Fire(ship);
                 RefreshCraftStatsAndAudit();
                 ScreenMessages.PostScreenMessage(
-                    $"[BPNP Auto-Compact] Eliminated {total} part{(total == 1 ? "" : "s")} (Weld: -{welded}, Merge: -{merged}, Struts: -{struts}). Ctrl+Z to undo.",
+                    $"[BPNP Auto-Compact] Eliminated {total} part{(total == 1 ? "" : "s")} (Weld: -{welded}, RCS: -{rcsAbsorbed}, Merge: -{merged}, Struts: -{struts}). Ctrl+Z to undo.",
                     4.5f,
                     ScreenMessageStyle.UPPER_CENTER);
             }
@@ -1497,6 +1694,9 @@ namespace BestPartIsNoPart
                 case OptimizerHighlightKind.RcsSymmetry:
                     HighlightList(_optRcsSymParts, ColorAnchor);
                     break;
+                case OptimizerHighlightKind.AbsorbableRcs:
+                    HighlightList(_optAbsorbableRcsParts, ColorSelected);
+                    break;
                 case OptimizerHighlightKind.AutoCompactPreview:
                     if (_optIncludeWelds)
                     {
@@ -1513,6 +1713,8 @@ namespace BestPartIsNoPart
                         }
                     }
                     HighlightList(_optMergeHighlightParts, ColorHoverWelded);
+                    if (_optIncludeRcsAbsorb)
+                        HighlightList(_optAbsorbableRcsParts, ColorSelected);
                     if (_optIncludeStruts)
                     {
                         for (int i = 0; i < _optStruts.Count; i++)
@@ -1839,7 +2041,13 @@ namespace BestPartIsNoPart
                     RefreshAllHighlights();
                 }
             }
-            int optBadge = _optMergeSaveableParts + (_optIncludeStruts ? _optStruts.Count : 0) + (_optIncludeWelds ? _autoCompactWeldSaved : 0);
+            int effectiveMergeSaved = _optIncludeRcsAbsorb
+                ? Mathf.Max(0, _optMergeSaveableParts - _optRcsMergeOverlapCount)
+                : _optMergeSaveableParts;
+            int optBadge = effectiveMergeSaved +
+                           (_optIncludeRcsAbsorb ? _optAbsorbableRcsParts.Count : 0) +
+                           (_optIncludeStruts ? _optStruts.Count : 0) +
+                           (_optIncludeWelds ? _autoCompactWeldSaved : 0);
             string optTitle = optBadge > 0 ? $"Optimizer (-{optBadge})" : "Optimizer";
             if (GUILayout.Button(optTitle, _activeTab == HudTab.Optimizer ? _tabActiveStyle : GUI.skin.button))
             {
@@ -1915,8 +2123,8 @@ namespace BestPartIsNoPart
                 if (_hoverEligible)
                 {
                     string hint = _hoverIsSpecialAnchor
-                        ? $"({_hoverAnchorKind} Anchor-Only — click to select)"
-                        : "(Click to toggle)";
+                        ? $"({_hoverAnchorKind} — click to select)"
+                        : (!string.IsNullOrEmpty(_hoverAnchorKind) ? $"({_hoverAnchorKind} — click to toggle)" : "(Click to toggle)");
                     GUILayout.Label($"Hover: {_hoveredPart.partInfo.title} {hint}", _statusOkStyle);
                 }
                 else if (!string.IsNullOrEmpty(_hoverReason))
@@ -1960,7 +2168,7 @@ namespace BestPartIsNoPart
             }
 
             GUILayout.Space(4f);
-            GUILayout.Label("Alt+W: Toggle | Cyan=Anchor, Green=Selected\nAbsorbable: Tanks, Structural, Batteries, RW, RTGs | Crewed & Probe: Anchor-Only", _smallLabelStyle);
+            GUILayout.Label("Alt+W: Toggle | Cyan=Anchor, Green=Selected\nAbsorbable: Tanks, Structural, Batteries, RW, RTG, RCS | Hosts: Pods, Probes, Cargo Bays, Lifting Fuselages", _smallLabelStyle);
         }
 
         private void DrawOptimizerTab()
@@ -1968,7 +2176,61 @@ namespace BestPartIsNoPart
             GUILayout.Label("Stage-Aware Auto-Compact & Craft Audit (Ctrl+Z Undo)", _headerStyle);
             GUILayout.Space(2f);
 
-            // 1. Mergeable Leaf Groups
+            // 0. Transparent Pre-Launch RCS Auto-Bake (VAB stays 100% editable!)
+            BPNPPerformanceSettings perfSettings = BPNPPerformanceSettings.Current;
+            if (perfSettings != null)
+            {
+                GUILayout.BeginVertical(_bannerStyle);
+                bool nextAutoBake = GUILayout.Toggle(
+                    perfSettings.enableAutoAbsorbRcsOnLaunch,
+                    " Auto-Absorb RCS on Launch (VAB stays editable)");
+                if (nextAutoBake != perfSettings.enableAutoAbsorbRcsOnLaunch)
+                {
+                    perfSettings.enableAutoAbsorbRcsOnLaunch = nextAutoBake;
+                    RefreshCraftStatsAndAudit();
+                }
+
+                if (perfSettings.enableAutoAbsorbRcsOnLaunch)
+                {
+                    string scopeTag = perfSettings.autoAbsorbInternalRcsOnly ? "InternalRCS only" : "All standalone RCS";
+                    string readyMsg = _optAutoBakeLaunchRcsCount > 0
+                        ? $"Launch Auto-Bake: -{_optAutoBakeLaunchRcsCount} RCS part{(_optAutoBakeLaunchRcsCount == 1 ? "" : "s")} ({scopeTag}) -> 0 in Flight"
+                        : $"Launch Auto-Bake ready ({scopeTag}; Revert to VAB stays editable)";
+                    GUILayout.Label(readyMsg, _optAutoBakeLaunchRcsCount > 0 ? _statusOkStyle : _smallLabelStyle);
+                }
+                else
+                {
+                    GUILayout.Label("Launch Auto-Bake OFF — use Absorb / Auto-Compact below or Difficulty Settings.", _smallLabelStyle);
+                }
+                GUILayout.EndVertical();
+                GUILayout.Space(4f);
+            }
+
+            // 1. Standalone RCS -> Host Part Absorption
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(
+                _optAbsorbableRcsParts.Count > 0
+                    ? $"RCS Absorb: {_optAbsorbableRcsParts.Count} -> 0 ({_optAbsorbableRcsHostCount} host{(_optAbsorbableRcsHostCount == 1 ? "" : "s")})"
+                    : "RCS Absorb: None pending",
+                _optAbsorbableRcsParts.Count > 0 ? _statusOkStyle : _smallLabelStyle);
+            GUI.enabled = _optAbsorbableRcsParts.Count > 0;
+            if (GUILayout.Button(_optHighlightMode == OptimizerHighlightKind.AbsorbableRcs ? "Hide" : "Show", GUILayout.Width(48f)))
+                ToggleOptimizerHighlight(OptimizerHighlightKind.AbsorbableRcs);
+            if (GUILayout.Button("Absorb", GUILayout.Width(58f)))
+            {
+                ShipConstruct ship = EditorLogic.fetch != null ? EditorLogic.fetch.ship : null;
+                int saved = RunAbsorbAllStandaloneRcs(ship, createUndoBackup: true);
+                if (saved > 0)
+                {
+                    GameEvents.onEditorShipModified.Fire(ship);
+                    RefreshCraftStatsAndAudit();
+                    ScreenMessages.PostScreenMessage($"[BPNP] Absorbed {saved} RCS part{(saved == 1 ? "" : "s")} into host parts (Ctrl+Z to undo).", 3.5f, ScreenMessageStyle.UPPER_CENTER);
+                }
+            }
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+
+            // 2. Mergeable Leaf Groups
             GUILayout.BeginHorizontal();
             GUILayout.Label(
                 _optMergeSaveableParts > 0
@@ -1992,7 +2254,7 @@ namespace BestPartIsNoPart
             GUI.enabled = true;
             GUILayout.EndHorizontal();
 
-            // 2. Strut Connectors -> Rigid Autostrut
+            // 3. Strut Connectors -> Rigid Autostrut
             GUILayout.BeginHorizontal();
             GUILayout.Label(
                 _optStruts.Count > 0
@@ -2016,7 +2278,7 @@ namespace BestPartIsNoPart
             GUI.enabled = true;
             GUILayout.EndHorizontal();
 
-            // 3. Stage-Safe Weld Islands
+            // 4. Stage-Safe Weld Islands
             GUILayout.BeginHorizontal();
             int largestSave = _optWeldChains.Count > 0 ? (_optWeldChains[0].Count - 1) : 0;
             GUILayout.Label(
@@ -2030,7 +2292,7 @@ namespace BestPartIsNoPart
             GUI.enabled = true;
             GUILayout.EndHorizontal();
 
-            // 4. Radial RCS Symmetry Hint
+            // 5. Radial RCS Symmetry Hint
             if (_optRcsGroupCount > 0)
             {
                 GUILayout.BeginHorizontal();
@@ -2046,16 +2308,22 @@ namespace BestPartIsNoPart
 
             // Auto-Compact Options
             bool newWeldOpt = GUILayout.Toggle(_optIncludeWelds, " Include Stage-Safe Weld Islands (Crewed/Probe Anchors)");
+            bool newRcsOpt = GUILayout.Toggle(_optIncludeRcsAbsorb, " Include Standalone RCS -> Host Parts (0 RCS parts)");
             bool newStrutOpt = GUILayout.Toggle(_optIncludeStruts, " Include Struts -> Rigid Autostrut");
-            if (newWeldOpt != _optIncludeWelds || newStrutOpt != _optIncludeStruts)
+            if (newWeldOpt != _optIncludeWelds || newStrutOpt != _optIncludeStruts || newRcsOpt != _optIncludeRcsAbsorb)
             {
                 _optIncludeWelds = newWeldOpt;
+                _optIncludeRcsAbsorb = newRcsOpt;
                 _optIncludeStruts = newStrutOpt;
                 if (_optHighlightMode == OptimizerHighlightKind.AutoCompactPreview)
                     ApplyOptimizerHighlights();
             }
 
-            int totalPlanSaved = _optMergeSaveableParts +
+            int effMerge = _optIncludeRcsAbsorb
+                ? Mathf.Max(0, _optMergeSaveableParts - _optRcsMergeOverlapCount)
+                : _optMergeSaveableParts;
+            int totalPlanSaved = effMerge +
+                (_optIncludeRcsAbsorb ? _optAbsorbableRcsParts.Count : 0) +
                 (_optIncludeStruts ? _optStruts.Count : 0) +
                 (_optIncludeWelds ? _autoCompactWeldSaved : 0);
 

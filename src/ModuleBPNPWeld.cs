@@ -35,8 +35,36 @@ namespace BestPartIsNoPart
             public int ParentWeldIndex = -1; // -1 = Anchor Part, >= 0 = index in _weldedParts
             public string ParentNodeId = string.Empty;
             public string SelfNodeId = string.Empty;
+            public bool IsAbsorbedRcs;
+            public bool IsPhysicsless;
+            public float SourceTweakScale = 1f;
+            public string DepthMaskTransform = string.Empty;
+            public string DepthMaskBodyTransform = string.Empty;
+            public string DepthMaskShader = "DepthMask";
+            public int DepthMaskMeshQueue = 1000;
+            public int DepthMaskQueue = 1999;
             public ConfigNode VisualDiff;
             public ConfigNode OrigPartSnapshot;
+        }
+
+        internal sealed class RcsSlotBinding
+        {
+            public int WeldSlotIndex;
+            public string OrigThrusterTransformName = "RCSthruster";
+        }
+
+        internal sealed class RcsGroupRecord
+        {
+            public int GroupId;
+            public string SpecSignature = string.Empty;
+            public string ModuleTypeName = "ModuleRCSFX";
+            public string ThrusterTransformName = "BPNP_RCS_G0";
+            public string RunningEffectName = "bpnp_rcs_fx_0";
+            public KSPActionGroup ActionGroupMask = KSPActionGroup.None;
+            public ConfigNode RcsModuleConfig;
+            public ConfigNode EffectNode;
+            public ConfigNode WaterfallConfig;
+            public readonly List<RcsSlotBinding> Bindings = new List<RcsSlotBinding>(4);
         }
 
         internal sealed class SyntheticNodeRecord
@@ -161,7 +189,15 @@ namespace BestPartIsNoPart
         private readonly List<SyntheticNodeRecord> _syntheticNodes = new List<SyntheticNodeRecord>(8);
         private readonly List<BaseResourceRecord> _baseResources = new List<BaseResourceRecord>(4);
         private readonly List<SurfaceChildBindRecord> _extSurfaceBinds = new List<SurfaceChildBindRecord>(8);
+        private readonly List<RcsGroupRecord> _rcsGroups = new List<RcsGroupRecord>(2);
         private readonly List<Transform> _slotRoots = new List<Transform>(8);
+
+        private readonly List<ModuleRCS> _spawnedRcsModules = new List<ModuleRCS>(2);
+        private readonly List<PartModule> _spawnedWaterfallComponents = new List<PartModule>(2);
+        private readonly HashSet<string> _loadedRcsEffectNames = new HashSet<string>(StringComparer.Ordinal);
+        private readonly List<Material> _ownedDepthMaskMaterials = new List<Material>(8);
+        private readonly Dictionary<long, Material> _depthMaskBodyMatCache = new Dictionary<long, Material>(4);
+        private Material _sharedDepthMaskMat;
 
         private readonly List<LockedFieldState> _lockedFields = new List<LockedFieldState>(6);
         private readonly List<LockedEventState> _lockedEvents = new List<LockedEventState>(4);
@@ -181,6 +217,18 @@ namespace BestPartIsNoPart
         internal int BakedDrawCallsSaved => _bakeHandle != null ? _bakeHandle.SavedDrawCalls : 0;
         internal bool HasAbsorbedRw => absorbedRwPitch > 1e-4f || absorbedRwYaw > 1e-4f || absorbedRwRoll > 1e-4f;
         internal bool HasAbsorbedGen => absorbedGenEcRate > 1e-5f;
+        internal bool HasAbsorbedRcs => _rcsGroups.Count > 0;
+        internal int AbsorbedRcsGroupCount => _rcsGroups.Count;
+        internal int AbsorbedRcsPartCount
+        {
+            get
+            {
+                int c = 0;
+                for (int i = 0; i < _weldedParts.Count; i++)
+                    if (_weldedParts[i].IsAbsorbedRcs) c++;
+                return c;
+            }
+        }
 
         [KSPAction("Weld: Toggle Absorbed Torque")]
         public void ToggleAbsorbedTorqueAction(KSPActionParam param)
@@ -204,6 +252,7 @@ namespace BestPartIsNoPart
             _syntheticNodes.Clear();
             _baseResources.Clear();
             _extSurfaceBinds.Clear();
+            _rcsGroups.Clear();
 
             ConfigNode data = node.GetNode(WeldDataNodeName);
             if (data == null)
@@ -230,10 +279,55 @@ namespace BestPartIsNoPart
                     ParentWeldIndex = ParseInt(wn, "pIdx", -1),
                     ParentNodeId = wn.GetValue("pNode") ?? string.Empty,
                     SelfNodeId = wn.GetValue("sNode") ?? string.Empty,
+                    IsAbsorbedRcs = ParseBool(wn, "isRcs", false),
+                    IsPhysicsless = ParseBool(wn, "physless", false),
+                    SourceTweakScale = ParseFloat(wn, "tsScale", 1f),
+                    DepthMaskTransform = wn.GetValue("dmMask") ?? string.Empty,
+                    DepthMaskBodyTransform = wn.GetValue("dmBody") ?? string.Empty,
+                    DepthMaskShader = wn.GetValue("dmShader") ?? "DepthMask",
+                    DepthMaskMeshQueue = ParseInt(wn, "dmMeshQ", 1000),
+                    DepthMaskQueue = ParseInt(wn, "dmMaskQ", 1999),
                     VisualDiff = wn.GetNode("VIS")?.CreateCopy(),
                     OrigPartSnapshot = wn.GetNode("ORIG_PART")?.CreateCopy()
                 };
                 _weldedParts.Add(rec);
+            }
+
+            ConfigNode[] rgNodes = data.GetNodes("RCS_GROUP");
+            for (int i = 0; i < rgNodes.Length; i++)
+            {
+                ConfigNode rn = rgNodes[i];
+                int gid = ParseInt(rn, "id", i);
+                KSPActionGroup agMask = KSPActionGroup.None;
+                if (rn.HasValue("agMask") && int.TryParse(rn.GetValue("agMask"), out int rawMask))
+                    agMask = (KSPActionGroup)rawMask;
+
+                var grp = new RcsGroupRecord
+                {
+                    GroupId = gid,
+                    SpecSignature = rn.GetValue("sig") ?? string.Empty,
+                    ModuleTypeName = rn.GetValue("modType") ?? "ModuleRCSFX",
+                    ThrusterTransformName = rn.GetValue("tfName") ?? ("BPNP_RCS_G" + gid),
+                    RunningEffectName = rn.GetValue("fxName") ?? ("bpnp_rcs_fx_" + gid),
+                    ActionGroupMask = agMask,
+                    RcsModuleConfig = rn.GetNode("RCS_CFG")?.CreateCopy(),
+                    EffectNode = rn.GetNode("RCS_FX")?.CreateCopy(),
+                    WaterfallConfig = rn.GetNode("RCS_WF")?.CreateCopy()
+                };
+
+                ConfigNode[] bindNodes = rn.GetNodes("BIND");
+                for (int b = 0; b < bindNodes.Length; b++)
+                {
+                    ConfigNode bn = bindNodes[b];
+                    grp.Bindings.Add(new RcsSlotBinding
+                    {
+                        WeldSlotIndex = ParseInt(bn, "slot", -1),
+                        OrigThrusterTransformName = bn.GetValue("origTf") ?? "RCSthruster"
+                    });
+                }
+
+                if (grp.RcsModuleConfig != null && grp.Bindings.Count > 0)
+                    _rcsGroups.Add(grp);
             }
 
             ConfigNode[] snNodes = data.GetNodes("SYN_NODE");
@@ -297,15 +391,22 @@ namespace BestPartIsNoPart
             isWelded = _weldedParts.Count > 0;
             weldedPartCount = _weldedParts.Count + 1;
 
-            // Restore synthetic AttachNodes immediately during OnLoad so ProtoPartSnapshot & ShipConstruct link them!
+            // Restore synthetic AttachNodes and absorbed ModuleRCSFX modules immediately during OnLoad so
+            // ProtoPartSnapshot & ShipConstruct link attach nodes AND match trailing ModuleRCSFX indices 1:1!
             if (isWelded && part != null)
+            {
                 EnsureSyntheticAttachNodesPresent();
+                if (_rcsGroups.Count > 0 && (HighLogic.LoadedSceneIsEditor || HighLogic.LoadedSceneIsFlight))
+                    EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: false);
+            }
         }
 
         public override void OnSave(ConfigNode node)
         {
             base.OnSave(node);
             if (!IsWelded) return;
+
+            SyncLiveRcsModulesToGroups();
 
             ConfigNode data = node.AddNode(WeldDataNodeName);
 
@@ -324,8 +425,55 @@ namespace BestPartIsNoPart
                 wn.AddValue("pIdx", r.ParentWeldIndex);
                 if (!string.IsNullOrEmpty(r.ParentNodeId)) wn.AddValue("pNode", r.ParentNodeId);
                 if (!string.IsNullOrEmpty(r.SelfNodeId)) wn.AddValue("sNode", r.SelfNodeId);
+                if (r.IsAbsorbedRcs) wn.AddValue("isRcs", true);
+                if (r.IsPhysicsless) wn.AddValue("physless", true);
+                if (Mathf.Abs(r.SourceTweakScale - 1f) > 0.001f) wn.AddValue("tsScale", r.SourceTweakScale);
+                if (!string.IsNullOrEmpty(r.DepthMaskTransform))
+                {
+                    wn.AddValue("dmMask", r.DepthMaskTransform);
+                    if (!string.IsNullOrEmpty(r.DepthMaskBodyTransform)) wn.AddValue("dmBody", r.DepthMaskBodyTransform);
+                    if (!string.IsNullOrEmpty(r.DepthMaskShader) && r.DepthMaskShader != "DepthMask") wn.AddValue("dmShader", r.DepthMaskShader);
+                    if (r.DepthMaskMeshQueue != 1000) wn.AddValue("dmMeshQ", r.DepthMaskMeshQueue);
+                    if (r.DepthMaskQueue != 1999) wn.AddValue("dmMaskQ", r.DepthMaskQueue);
+                }
                 if (r.VisualDiff != null) wn.AddNode(r.VisualDiff.CreateCopy());
                 if (r.OrigPartSnapshot != null) wn.AddNode(r.OrigPartSnapshot.CreateCopy());
+            }
+
+            for (int i = 0; i < _rcsGroups.Count; i++)
+            {
+                RcsGroupRecord g = _rcsGroups[i];
+                ConfigNode rn = data.AddNode("RCS_GROUP");
+                rn.AddValue("id", g.GroupId);
+                if (!string.IsNullOrEmpty(g.SpecSignature)) rn.AddValue("sig", g.SpecSignature);
+                rn.AddValue("modType", g.ModuleTypeName);
+                rn.AddValue("tfName", g.ThrusterTransformName);
+                rn.AddValue("fxName", g.RunningEffectName);
+                if (g.ActionGroupMask != KSPActionGroup.None) rn.AddValue("agMask", (int)g.ActionGroupMask);
+                if (g.RcsModuleConfig != null)
+                {
+                    ConfigNode cfgCopy = g.RcsModuleConfig.CreateCopy();
+                    cfgCopy.name = "RCS_CFG";
+                    rn.AddNode(cfgCopy);
+                }
+                if (g.EffectNode != null)
+                {
+                    ConfigNode fxCopy = g.EffectNode.CreateCopy();
+                    fxCopy.name = "RCS_FX";
+                    rn.AddNode(fxCopy);
+                }
+                if (g.WaterfallConfig != null)
+                {
+                    ConfigNode wfCopy = g.WaterfallConfig.CreateCopy();
+                    wfCopy.name = "RCS_WF";
+                    rn.AddNode(wfCopy);
+                }
+                for (int b = 0; b < g.Bindings.Count; b++)
+                {
+                    ConfigNode bn = rn.AddNode("BIND");
+                    bn.AddValue("slot", g.Bindings[b].WeldSlotIndex);
+                    bn.AddValue("origTf", g.Bindings[b].OrigThrusterTransformName);
+                }
             }
 
             for (int i = 0; i < _syntheticNodes.Count; i++)
@@ -392,6 +540,11 @@ namespace BestPartIsNoPart
             {
                 EnsureSyntheticAttachNodesPresent();
                 RebuildWeldedGeometry(recalculateDragCubes: false);
+                if (_rcsGroups.Count > 0)
+                {
+                    EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: false);
+                    EnsureAbsorbedRcsEffectsLoaded();
+                }
                 part.CoMOffset = weldedCoMOffset;
                 ApplyWeldedVariantLock(true);
             }
@@ -411,6 +564,13 @@ namespace BestPartIsNoPart
                 // Re-apply TweakScale compensation and variant lock after B9PartSwitch/TweakScale finish OnStart
                 RepositionWeldedSlots();
                 ReapplyAllWeldedVisualDiffs();
+                if (_rcsGroups.Count > 0)
+                {
+                    EnsureAbsorbedRcsEffectsLoaded();
+                    RefreshSpawnedRcsModules(reinitWaterfall: false);
+                    if (HighLogic.LoadedSceneIsFlight)
+                        SpawnAbsorbedWaterfallModulesInFlight();
+                }
                 part.CoMOffset = weldedCoMOffset;
                 ApplyWeldedVariantLock(true);
 
@@ -516,6 +676,8 @@ namespace BestPartIsNoPart
                 _bakeHandle.RestoreAndDispose(destroyGameObjects: false);
                 _bakeHandle = null;
             }
+            DisposeOwnedDepthMaskMaterials();
+            ClearSpawnedWaterfallComponents();
             if (_pawEventHooked)
             {
                 GameEvents.onPartActionUIShown.Remove(OnPawShown);
@@ -556,9 +718,43 @@ namespace BestPartIsNoPart
                         ParentWeldIndex = r.ParentWeldIndex,
                         ParentNodeId = r.ParentNodeId,
                         SelfNodeId = r.SelfNodeId,
+                        IsAbsorbedRcs = r.IsAbsorbedRcs,
+                        IsPhysicsless = r.IsPhysicsless,
+                        SourceTweakScale = r.SourceTweakScale,
+                        DepthMaskTransform = r.DepthMaskTransform,
+                        DepthMaskBodyTransform = r.DepthMaskBodyTransform,
+                        DepthMaskShader = r.DepthMaskShader,
+                        DepthMaskMeshQueue = r.DepthMaskMeshQueue,
+                        DepthMaskQueue = r.DepthMaskQueue,
                         VisualDiff = r.VisualDiff?.CreateCopy(),
                         OrigPartSnapshot = r.OrigPartSnapshot?.CreateCopy()
                     });
+                }
+                copy._rcsGroups.Clear();
+                for (int i = 0; i < _rcsGroups.Count; i++)
+                {
+                    RcsGroupRecord g = _rcsGroups[i];
+                    var gc = new RcsGroupRecord
+                    {
+                        GroupId = g.GroupId,
+                        SpecSignature = g.SpecSignature,
+                        ModuleTypeName = g.ModuleTypeName,
+                        ThrusterTransformName = g.ThrusterTransformName,
+                        RunningEffectName = g.RunningEffectName,
+                        ActionGroupMask = g.ActionGroupMask,
+                        RcsModuleConfig = g.RcsModuleConfig?.CreateCopy(),
+                        EffectNode = g.EffectNode?.CreateCopy(),
+                        WaterfallConfig = g.WaterfallConfig?.CreateCopy()
+                    };
+                    for (int b = 0; b < g.Bindings.Count; b++)
+                    {
+                        gc.Bindings.Add(new RcsSlotBinding
+                        {
+                            WeldSlotIndex = g.Bindings[b].WeldSlotIndex,
+                            OrigThrusterTransformName = g.Bindings[b].OrigThrusterTransformName
+                        });
+                    }
+                    copy._rcsGroups.Add(gc);
                 }
                 copy._syntheticNodes.Clear();
                 for (int i = 0; i < _syntheticNodes.Count; i++)
@@ -703,9 +899,11 @@ namespace BestPartIsNoPart
             Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
             if (modelRoot == null) return;
 
-            // On a Crewed or Probe Command Anchor-Only part, bake ONLY the absorbed BPNP_WELD_* passive slots so the
-            // anchor's own IVA/window/hatch/blinker/animated meshes remain 100% untouched.
-            bool isSpecialAnchor = part.CrewCapacity > 0 || part.FindModuleImplementing<ModuleCommand>() != null;
+            // On Crewed, Probe, or RCS-Host-Only Anchors (Cargo Bays, Lifting Fuselages, Intakes), bake ONLY
+            // the absorbed BPNP_WELD_* slots so the anchor's own IVA/hatches/animated doors/wings stay 100% untouched.
+            bool isSpecialAnchor = part.CrewCapacity > 0 ||
+                                   part.FindModuleImplementing<ModuleCommand>() != null ||
+                                   BPNPPartSafety.IsRcsHostOnlyAnchorPart(part, allowAlreadyWelded: true);
             List<Transform> scope = isSpecialAnchor ? _slotRoots : null;
             _bakeHandle = BPNPStaticMeshBaker.BakeWeldedMeshes(part, modelRoot, extraExcludedRenderers: null, onlyUnderRoots: scope);
         }
@@ -728,9 +926,14 @@ namespace BestPartIsNoPart
             {
                 Transform tf = _slotRoots[i];
                 WeldedPartRecord rec = _weldedParts[i];
-                if (tf == null || rec.VisualDiff == null) continue;
-                AvailablePart ap = PartLoader.getPartInfoByName(rec.PartName);
-                BPNPTransformUtils.ApplyVisualDiff(part, ap, tf, rec.VisualDiff);
+                if (tf == null) continue;
+                if (rec.VisualDiff != null)
+                {
+                    AvailablePart ap = PartLoader.getPartInfoByName(rec.PartName);
+                    BPNPTransformUtils.ApplyVisualDiff(part, ap, tf, rec.VisualDiff);
+                }
+                ApplyDepthMaskToSlot(tf, rec);
+                ApplyRcsTransformNamesForSlot(i, tf);
             }
         }
 
@@ -777,6 +980,7 @@ namespace BestPartIsNoPart
         /// Welds a validated BFS-ordered list of absorbed parts into this Anchor Part.
         /// Caller must ensure Anchor is NOT in absorbedParts, all parts are eligible, and they form
         /// a single connected subtree rooted at this.part.
+        /// Supports structural/tank/battery/RW/RTG parts AND standalone RCS blocks (including InternalRCS).
         /// </summary>
         internal bool ExecuteWeld(List<Part> absorbedBfs, ShipConstruct ship, out string error)
         {
@@ -791,11 +995,8 @@ namespace BestPartIsNoPart
                 error = "Anchor is already welded (Unweld first).";
                 return false;
             }
-            if (!BPNPPartSafety.IsWeldAnchorEligiblePart(part, out string anchorErr))
-            {
-                error = anchorErr ?? "Anchor part is not weld-eligible.";
-                return false;
-            }
+
+            bool allAbsorbedAreRcs = true;
             for (int i = 0; i < absorbedBfs.Count; i++)
             {
                 if (!BPNPPartSafety.IsWeldAbsorbablePart(absorbedBfs[i], out string absErr))
@@ -803,6 +1004,22 @@ namespace BestPartIsNoPart
                     error = "Cannot absorb " + (absorbedBfs[i]?.partInfo?.title ?? "part") + ": " + (absErr ?? "not eligible");
                     return false;
                 }
+                if (!BPNPPartSafety.IsAbsorbableRcsPart(absorbedBfs[i], out _))
+                    allAbsorbedAreRcs = false;
+            }
+
+            if (allAbsorbedAreRcs)
+            {
+                if (!BPNPPartSafety.IsRcsHostAnchorEligiblePart(part, out string hostErr, allowAlreadyWelded: false))
+                {
+                    error = hostErr ?? "Anchor part cannot host absorbed RCS.";
+                    return false;
+                }
+            }
+            else if (!BPNPPartSafety.IsWeldAnchorEligiblePart(part, out string anchorErr))
+            {
+                error = anchorErr ?? "Anchor part is not weld-eligible.";
+                return false;
             }
 
             CaptureBaseCoM();
@@ -833,10 +1050,11 @@ namespace BestPartIsNoPart
                 }
             }
 
-            // 2. Capture all absorbed part specs, mass, cost, CoM, visual diffs, and ORIG_PART snapshots
+            // 2. Capture all absorbed part specs, mass, cost, CoM, visual diffs, RCS/DepthMask, and ORIG_PART snapshots
             _weldedParts.Clear();
             _syntheticNodes.Clear();
             _extSurfaceBinds.Clear();
+            _rcsGroups.Clear();
 
             Quaternion invAnchorRot = Quaternion.Inverse(part.transform.rotation);
             float anchorDryMass = GetPartDryMass(part);
@@ -848,6 +1066,7 @@ namespace BestPartIsNoPart
             float sumAddedCost = 0f;
             float sumRwPitch = 0f, sumRwYaw = 0f, sumRwRoll = 0f, sumRwEc = 0f, maxRwSpeed = 30f;
             float sumGenEc = 0f;
+            bool allPhysicslessOrRcs = true;
 
             // Track external child reparenting work so we mutate hierarchy cleanly after snapshots!
             var externalStackReparents = new List<Tuple<Part, AttachNode, AttachNode>>(); // (child, newSynNodeOnAnchor, childOppNode)
@@ -885,6 +1104,16 @@ namespace BestPartIsNoPart
 
                 ConfigNode origSnap = BPNPTransformUtils.CapturePartSnapshot(p, "ORIG_PART");
 
+                bool isRcs = BPNPPartSafety.IsAbsorbableRcsPart(p, out _);
+                bool isPhysless = p.physicalSignificance == Part.PhysicalSignificance.NONE;
+                if (!isRcs && !isPhysless) allPhysicslessOrRcs = false;
+
+                string dmMask = string.Empty, dmBody = string.Empty, dmShader = "DepthMask";
+                int dmMeshQ = 1000, dmMaskQ = 1999;
+                SoftInterop.TryReadDepthMaskConfig(p, out dmMask, out dmBody, out dmShader, out dmMeshQ, out dmMaskQ);
+
+                float tsScale = BPNPTransformUtils.GetTweakScaleFactor(p);
+
                 _weldedParts.Add(new WeldedPartRecord
                 {
                     PartName = p.partInfo.name,
@@ -898,9 +1127,20 @@ namespace BestPartIsNoPart
                     ParentWeldIndex = parentWeldIdx,
                     ParentNodeId = pNodeId,
                     SelfNodeId = sNodeId,
+                    IsAbsorbedRcs = isRcs,
+                    IsPhysicsless = isPhysless,
+                    SourceTweakScale = tsScale,
+                    DepthMaskTransform = dmMask,
+                    DepthMaskBodyTransform = dmBody,
+                    DepthMaskShader = dmShader,
+                    DepthMaskMeshQueue = dmMeshQ,
+                    DepthMaskQueue = dmMaskQ,
                     VisualDiff = visNode,
                     OrigPartSnapshot = origSnap
                 });
+
+                if (isRcs)
+                    ExtractRcsSpecsForPart(p, i, tsScale);
 
                 sumAddedDry += pDry;
                 sumAddedCost += pFullCost;
@@ -1068,7 +1308,7 @@ namespace BestPartIsNoPart
             for (int i = absorbedBfs.Count - 1; i >= 0; i--)
                 BPNPTransformUtils.RemoveDetachedLeafPart(absorbedBfs[i], ship);
 
-            // 8. Finalize Anchor state, mass, cost, mass-weighted CoM, geometry, colliders, and DragCubes
+            // 8. Finalize Anchor state, mass, cost, mass-weighted CoM, geometry, colliders, RCS modules, and DragCubes
             isWelded = true;
             weldedPartCount = _weldedParts.Count + 1;
             addedDryMass = sumAddedDry;
@@ -1085,7 +1325,14 @@ namespace BestPartIsNoPart
             weldedCoMOffset = totalMassSum > 1e-6 ? (weightedCoMSum / (float)totalMassSum) : _baseCoMOffset;
             part.CoMOffset = weldedCoMOffset;
 
-            RebuildWeldedGeometry(recalculateDragCubes: true);
+            // Preserve Cargo Bay / Lifting Fuselage / Tank DragCubes intact when every absorbed part is flush/physicsless RCS!
+            RebuildWeldedGeometry(recalculateDragCubes: !allPhysicslessOrRcs);
+            if (_rcsGroups.Count > 0)
+            {
+                EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: HighLogic.LoadedSceneIsEditor);
+                EnsureAbsorbedRcsEffectsLoaded();
+                RefreshSpawnedRcsModules(reinitWaterfall: false);
+            }
             ApplyWeldedVariantLock(true);
             UpdateFixedUpdateEnabled();
 
@@ -1093,6 +1340,227 @@ namespace BestPartIsNoPart
                 ClusterAdapterState.NotifyTweakScaleMassCost(part);
 
             UpdatePawVisibility(refreshWindow: true);
+            return true;
+        }
+
+        /// <summary>
+        /// Absorbs standalone leaf RCS parts directly into this Anchor Part — works whether this Anchor
+        /// is currently unwelded OR already welded (e.g. a welded tank assembly receiving InternalRCS during
+        /// Pre-Launch Auto-Bake or Editor 1-Click Absorb RCS).
+        /// When isPreLaunch == true, skips immediate Editor geometry/module OnStart since AssembleForLaunch -> Part.Start()
+        /// will build geometry, DepthMask, ModuleRCSFX, Effects, and Waterfall cleanly in one single pass!
+        /// </summary>
+        internal bool AppendAbsorbedRcsParts(List<Part> rcsParts, ShipConstruct ship, bool isPreLaunch, out string error)
+        {
+            error = null;
+            if (part == null || rcsParts == null || rcsParts.Count == 0 || ship == null)
+            {
+                error = "No RCS parts to absorb.";
+                return false;
+            }
+            if (!BPNPPartSafety.IsRcsHostAnchorEligiblePart(part, out string hostErr, allowAlreadyWelded: true))
+            {
+                error = hostErr ?? "Host part cannot absorb RCS.";
+                return false;
+            }
+
+            for (int i = 0; i < rcsParts.Count; i++)
+            {
+                Part rp = rcsParts[i];
+                if (rp == null || rp == part || (rp.children != null && rp.children.Count > 0))
+                {
+                    error = "Absorbed RCS part must be a leaf child.";
+                    return false;
+                }
+                if (!BPNPPartSafety.IsAbsorbableRcsPart(rp, out string rcsErr))
+                {
+                    error = rcsErr ?? "Part is not absorbable RCS.";
+                    return false;
+                }
+            }
+
+            CaptureBaseCoM();
+
+            // If starting fresh from unwelded state, snapshot base resources first
+            bool wasAlreadyWelded = IsWelded;
+            if (!wasAlreadyWelded)
+            {
+                _baseResources.Clear();
+                if (part.Resources != null)
+                {
+                    for (int r = 0; r < part.Resources.Count; r++)
+                    {
+                        PartResource pr = part.Resources[r];
+                        _baseResources.Add(new BaseResourceRecord
+                        {
+                            Name = pr.resourceName,
+                            Amount = pr.amount,
+                            MaxAmount = pr.maxAmount,
+                            FlowState = pr.flowState,
+                            IsTweakable = pr.isTweakable,
+                            HideFlow = pr.hideFlow,
+                            IsVisible = pr.isVisible,
+                            FlowMode = pr.flowMode
+                        });
+                    }
+                }
+                _weldedParts.Clear();
+                _syntheticNodes.Clear();
+                _extSurfaceBinds.Clear();
+                _rcsGroups.Clear();
+            }
+
+            Quaternion invAnchorRot = Quaternion.Inverse(part.transform.rotation);
+            float curHostDryMass = GetPartDryMass(part);
+            float curHostTotalMass = curHostDryMass + part.GetResourceMass();
+            Vector3 curHostCoM = wasAlreadyWelded ? weldedCoMOffset : _baseCoMOffset;
+            double totalMassSum = curHostTotalMass;
+            Vector3 weightedCoMSum = curHostCoM * curHostTotalMass;
+
+            float deltaDry = 0f;
+            float deltaCost = 0f;
+
+            for (int i = 0; i < rcsParts.Count; i++)
+            {
+                Part p = rcsParts[i];
+                int slotIdx = _weldedParts.Count;
+
+                Vector3 localPos = part.transform.InverseTransformPoint(p.transform.position);
+                Quaternion localRot = invAnchorRot * p.transform.rotation;
+                Transform pModel = ClusterGeometryBuilder.FindModelRoot(p);
+                Vector3 pModelScale = BPNPTransformUtils.GetSafeModelScale(pModel);
+
+                float pDry = GetPartDryMass(p);
+                float pFullCost = GetPartFullCost(p);
+                float pTotMass = pDry + p.GetResourceMass();
+                Vector3 pCoMLocal = part.transform.InverseTransformPoint(p.transform.TransformPoint(p.CoMOffset));
+
+                var visNode = new ConfigNode("VIS");
+                if (isPreLaunch && !p.started)
+                    BPNPTransformUtils.CaptureVisualDiffForPreLaunch(p, visNode);
+                else
+                    BPNPTransformUtils.CaptureVisualDiff(p, visNode);
+
+                ConfigNode origSnap = isPreLaunch ? null : BPNPTransformUtils.CapturePartSnapshot(p, "ORIG_PART");
+
+                string dmMask = string.Empty, dmBody = string.Empty, dmShader = "DepthMask";
+                int dmMeshQ = 1000, dmMaskQ = 1999;
+                SoftInterop.TryReadDepthMaskConfig(p, out dmMask, out dmBody, out dmShader, out dmMeshQ, out dmMaskQ);
+
+                float tsScale = BPNPTransformUtils.GetTweakScaleFactor(p);
+
+                _weldedParts.Add(new WeldedPartRecord
+                {
+                    PartName = p.partInfo.name,
+                    LocalPos = localPos,
+                    LocalRot = localRot,
+                    ModelScale = pModelScale,
+                    DryMass = pDry,
+                    FullCost = pFullCost,
+                    TotalMassAtWeld = pTotMass,
+                    CoMLocal = pCoMLocal,
+                    ParentWeldIndex = -1,
+                    ParentNodeId = string.Empty,
+                    SelfNodeId = string.Empty,
+                    IsAbsorbedRcs = true,
+                    IsPhysicsless = p.physicalSignificance == Part.PhysicalSignificance.NONE,
+                    SourceTweakScale = tsScale,
+                    DepthMaskTransform = dmMask,
+                    DepthMaskBodyTransform = dmBody,
+                    DepthMaskShader = dmShader,
+                    DepthMaskMeshQueue = dmMeshQ,
+                    DepthMaskQueue = dmMaskQ,
+                    VisualDiff = visNode,
+                    OrigPartSnapshot = origSnap
+                });
+
+                ExtractRcsSpecsForPart(p, slotIdx, tsScale);
+
+                deltaDry += pDry;
+                deltaCost += pFullCost;
+                totalMassSum += pTotMass;
+                weightedCoMSum += pCoMLocal * pTotMass;
+
+                // Absorb any optional RW/RTG or internal buffer resources on the RCS part
+                if (p.Modules != null)
+                {
+                    for (int m = 0; m < p.Modules.Count; m++)
+                    {
+                        PartModule pm = p.Modules[m];
+                        if (pm is ModuleReactionWheel rw)
+                        {
+                            absorbedRwPitch += Mathf.Max(0f, rw.PitchTorque);
+                            absorbedRwYaw += Mathf.Max(0f, rw.YawTorque);
+                            absorbedRwRoll += Mathf.Max(0f, rw.RollTorque);
+                            if (rw.torqueResponseSpeed > absorbedRwResponseSpeed) absorbedRwResponseSpeed = rw.torqueResponseSpeed;
+                            if (rw.resHandler != null && rw.resHandler.inputResources != null)
+                            {
+                                for (int r = 0; r < rw.resHandler.inputResources.Count; r++)
+                                {
+                                    ModuleResource mr = rw.resHandler.inputResources[r];
+                                    if (mr != null && string.Equals(mr.name, "ElectricCharge", StringComparison.Ordinal))
+                                        absorbedRwEcRate += (float)Math.Max(0.0, mr.rate);
+                                }
+                            }
+                        }
+                        else if (pm is ModuleGenerator gen && BPNPPartSafety.IsSafeAbsorbableGenerator(gen, out float ecRate))
+                        {
+                            absorbedGenEcRate += ecRate;
+                        }
+                    }
+                }
+
+                if (p.Resources != null)
+                {
+                    for (int r = 0; r < p.Resources.Count; r++)
+                    {
+                        PartResource pr = p.Resources[r];
+                        if (pr == null) continue;
+                        PartResource existing = part.Resources[pr.resourceName];
+                        if (existing != null)
+                        {
+                            existing.maxAmount += pr.maxAmount;
+                            existing.amount += pr.amount;
+                        }
+                        else
+                        {
+                            part.Resources.Add(pr.resourceName, pr.amount, pr.maxAmount,
+                                pr.flowState, pr.isTweakable, pr.hideFlow, pr.isVisible, pr.flowMode);
+                        }
+                    }
+                }
+            }
+
+            // Remove absorbed leaf RCS parts cleanly from ship
+            for (int i = rcsParts.Count - 1; i >= 0; i--)
+                BPNPTransformUtils.RemoveDetachedLeafPart(rcsParts[i], ship);
+
+            isWelded = true;
+            weldedPartCount = _weldedParts.Count + 1;
+            addedDryMass = wasAlreadyWelded ? (addedDryMass + deltaDry) : deltaDry;
+            addedFullCost = wasAlreadyWelded ? (addedFullCost + deltaCost) : deltaCost;
+            weldedCoMOffset = totalMassSum > 1e-6 ? (weightedCoMSum / (float)totalMassSum) : _baseCoMOffset;
+            part.CoMOffset = weldedCoMOffset;
+
+            if (isPreLaunch)
+            {
+                // Attach ModuleRCSFX now so AssembleForLaunch -> Part.Start() runs ModuleBPNPWeld.OnStart() FIRST
+                // (creating geometry/DepthMask/BPNP_RCS_G* transforms/Effects) and then ModuleRCSFX.OnStart() natively!
+                EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: false);
+            }
+            else
+            {
+                RebuildWeldedGeometry(recalculateDragCubes: false);
+                EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: HighLogic.LoadedSceneIsEditor);
+                EnsureAbsorbedRcsEffectsLoaded();
+                RefreshSpawnedRcsModules(reinitWaterfall: false);
+                ApplyWeldedVariantLock(true);
+                UpdateFixedUpdateEnabled();
+                if (HighLogic.LoadedSceneIsEditor)
+                    ClusterAdapterState.NotifyTweakScaleMassCost(part);
+                UpdatePawVisibility(refreshWindow: true);
+            }
+
             return true;
         }
 
@@ -1136,7 +1604,9 @@ namespace BestPartIsNoPart
             var synNodeIds = new List<string>(_syntheticNodes.Count);
             for (int i = 0; i < _syntheticNodes.Count; i++) synNodeIds.Add(_syntheticNodes[i].Id);
 
-            // Clear welded meshes & synthetic nodes on Anchor
+            // Clear welded meshes, absorbed RCS/Waterfall modules, and synthetic nodes on Anchor
+            RemoveSpawnedRcsModules();
+            ClearSpawnedWaterfallComponents();
             ClearWeldedGeometry();
             for (int i = 0; i < synNodeIds.Count; i++)
             {
@@ -1155,6 +1625,7 @@ namespace BestPartIsNoPart
             _syntheticNodes.Clear();
             _baseResources.Clear();
             _extSurfaceBinds.Clear();
+            _rcsGroups.Clear();
             isWelded = false;
             weldedPartCount = 1;
             addedDryMass = 0f;
@@ -1254,7 +1725,17 @@ namespace BestPartIsNoPart
                 if (EditorLogic.RootPart != null) extChild.UpdateOrgPosAndRot(EditorLogic.RootPart);
             }
 
-            if (part.DragCubes != null)
+            bool allWerePhysicslessOrRcs = true;
+            for (int i = 0; i < records.Count; i++)
+            {
+                if (!records[i].IsAbsorbedRcs && !records[i].IsPhysicsless)
+                {
+                    allWerePhysicslessOrRcs = false;
+                    break;
+                }
+            }
+
+            if (!allWerePhysicslessOrRcs && part.DragCubes != null)
                 part.DragCubes.ForceUpdate(true, true, false);
 
             ApplyWeldedVariantLock(false);
@@ -1331,6 +1812,9 @@ namespace BestPartIsNoPart
                 if (rec.VisualDiff != null)
                     BPNPTransformUtils.ApplyVisualDiff(part, ap, slotTf, rec.VisualDiff);
 
+                ApplyDepthMaskToSlot(slotTf, rec);
+                ApplyRcsTransformNamesForSlot(i, slotTf);
+
                 _slotRoots.Add(slotTf);
             }
 
@@ -1365,6 +1849,7 @@ namespace BestPartIsNoPart
         private void ClearWeldedGeometry()
         {
             _slotRoots.Clear();
+            DisposeOwnedDepthMaskMaterials();
             Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
             if (modelRoot == null) return;
 
@@ -1378,6 +1863,729 @@ namespace BestPartIsNoPart
             for (int i = 0; i < toDestroy.Count; i++)
                 UnityEngine.Object.DestroyImmediate(toDestroy[i]);
         }
+
+        #region Absorbed RCS Grouping, DepthMask, Effects & Waterfall Helpers
+
+        private int GetNextRcsGroupId()
+        {
+            int maxId = -1;
+            for (int i = 0; i < _rcsGroups.Count; i++)
+                if (_rcsGroups[i].GroupId > maxId) maxId = _rcsGroups[i].GroupId;
+            return maxId + 1;
+        }
+
+        private void ExtractRcsSpecsForPart(Part srcPart, int weldSlotIdx, float tsFactor)
+        {
+            if (srcPart == null || srcPart.Modules == null) return;
+
+            for (int m = 0; m < srcPart.Modules.Count; m++)
+            {
+                if (!(srcPart.Modules[m] is ModuleRCS srcRcs)) continue;
+
+                string origTf = string.IsNullOrEmpty(srcRcs.thrusterTransformName) ? "RCSthruster" : srcRcs.thrusterTransformName;
+                bool isRcsFx = srcRcs is ModuleRCSFX;
+                string origRunFx = isRcsFx ? ((ModuleRCSFX)srcRcs).runningEffectName : string.Empty;
+
+                ConfigNode srcFxNode = FindSourceEffectNode(srcPart, origRunFx);
+                ConfigNode srcWfNode = FindSourceWaterfallNodeForRcs(srcPart, origTf);
+
+                ConfigNode rawRcsCfg = BuildRcsConfigNode(srcRcs, out string baseSpecSig, out KSPActionGroup agMask);
+                string fxSig = BuildFxAndWaterfallSignature(srcFxNode, srcWfNode, tsFactor);
+                string fullSig = baseSpecSig + "|" + fxSig;
+
+                // Try merging into an existing identical RCS group (deduplicates N nozzles into 1 ModuleRCSFX!)
+                RcsGroupRecord target = null;
+                for (int g = 0; g < _rcsGroups.Count; g++)
+                {
+                    if (string.Equals(_rcsGroups[g].SpecSignature, fullSig, StringComparison.Ordinal))
+                    {
+                        target = _rcsGroups[g];
+                        break;
+                    }
+                }
+
+                if (target != null)
+                {
+                    target.ActionGroupMask |= agMask;
+                    target.Bindings.Add(new RcsSlotBinding
+                    {
+                        WeldSlotIndex = weldSlotIdx,
+                        OrigThrusterTransformName = origTf
+                    });
+                    continue;
+                }
+
+                int gid = GetNextRcsGroupId();
+                string nsTf = "BPNP_RCS_G" + gid;
+                string nsFx = "bpnp_rcs_fx_" + gid;
+                string modType = isRcsFx ? "ModuleRCSFX" : "ModuleRCS";
+
+                rawRcsCfg.SetValue("name", modType, createIfNotFound: true);
+                rawRcsCfg.SetValue("stagingEnabled", "False", createIfNotFound: true);
+                rawRcsCfg.SetValue("thrusterTransformName", nsTf, createIfNotFound: true);
+                if (isRcsFx)
+                    rawRcsCfg.SetValue("runningEffectName", nsFx, createIfNotFound: true);
+
+                ConfigNode patchedFx = null;
+                if (srcFxNode != null)
+                {
+                    patchedFx = srcFxNode.CreateCopy();
+                    patchedFx.name = nsFx;
+                    PatchTransformNamesRecursive(patchedFx, origTf, nsTf);
+                }
+
+                ConfigNode patchedWf = null;
+                if (srcWfNode != null)
+                    patchedWf = BuildPatchedWaterfallConfig(srcWfNode, gid, origTf, nsTf, tsFactor);
+
+                var grp = new RcsGroupRecord
+                {
+                    GroupId = gid,
+                    SpecSignature = fullSig,
+                    ModuleTypeName = modType,
+                    ThrusterTransformName = nsTf,
+                    RunningEffectName = nsFx,
+                    ActionGroupMask = agMask,
+                    RcsModuleConfig = rawRcsCfg,
+                    EffectNode = patchedFx,
+                    WaterfallConfig = patchedWf
+                };
+                grp.Bindings.Add(new RcsSlotBinding
+                {
+                    WeldSlotIndex = weldSlotIdx,
+                    OrigThrusterTransformName = origTf
+                });
+                _rcsGroups.Add(grp);
+            }
+        }
+
+        private static ConfigNode BuildRcsConfigNode(ModuleRCS rcs, out string specSig, out KSPActionGroup actionMask)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var cfg = new ConfigNode("MODULE");
+            cfg.AddValue("thrusterPower", rcs.thrusterPower.ToString("R", inv));
+            cfg.AddValue("resourceName", rcs.resourceName ?? "MonoPropellant");
+            cfg.AddValue("resourceFlowMode", rcs.resourceFlowMode ?? "STAGE_PRIORITY_FLOW");
+            cfg.AddValue("useZaxis", rcs.useZaxis);
+            cfg.AddValue("useLever", rcs.useLever);
+            cfg.AddValue("requiresFuel", rcs.requiresFuel);
+            cfg.AddValue("shieldedCanThrust", rcs.shieldedCanThrust);
+            cfg.AddValue("fullThrust", rcs.fullThrust);
+            cfg.AddValue("fullThrustMin", rcs.fullThrustMin.ToString("R", inv));
+            cfg.AddValue("EPSILON", rcs.EPSILON.ToString("R", inv));
+            cfg.AddValue("precisionFactor", rcs.precisionFactor.ToString("R", inv));
+            cfg.AddValue("useThrustCurve", rcs.useThrustCurve);
+            cfg.AddValue("rcsEnabled", rcs.rcsEnabled);
+            cfg.AddValue("thrustPercentage", rcs.thrustPercentage.ToString("R", inv));
+            cfg.AddValue("enableYaw", rcs.enableYaw);
+            cfg.AddValue("enablePitch", rcs.enablePitch);
+            cfg.AddValue("enableRoll", rcs.enableRoll);
+            cfg.AddValue("enableX", rcs.enableX);
+            cfg.AddValue("enableY", rcs.enableY);
+            cfg.AddValue("enableZ", rcs.enableZ);
+            cfg.AddValue("useThrottle", rcs.useThrottle);
+            cfg.AddValue("showToggles", rcs.showToggles);
+            if (!string.IsNullOrEmpty(rcs.fxPrefabName)) cfg.AddValue("fxPrefabName", rcs.fxPrefabName);
+            if (!string.IsNullOrEmpty(rcs.fxPrefix)) cfg.AddValue("fxPrefix", rcs.fxPrefix);
+            cfg.AddValue("fxOffset", KSPUtil.WriteVector(rcs.fxOffset));
+            cfg.AddValue("fxOffsetRot", KSPUtil.WriteVector(rcs.fxOffsetRot));
+
+            var sb = new System.Text.StringBuilder(160);
+            sb.Append(rcs is ModuleRCSFX ? "FX|" : "LG|");
+            sb.Append(rcs.thrusterPower.ToString("F4", inv)).Append('|');
+            sb.Append(rcs.useZaxis ? '1' : '0');
+            sb.Append(rcs.useLever ? '1' : '0');
+            sb.Append(rcs.requiresFuel ? '1' : '0');
+            sb.Append(rcs.shieldedCanThrust ? '1' : '0');
+            sb.Append(rcs.fullThrust ? '1' : '0');
+            sb.Append(rcs.rcsEnabled ? '1' : '0');
+            sb.Append(rcs.enableYaw ? '1' : '0');
+            sb.Append(rcs.enablePitch ? '1' : '0');
+            sb.Append(rcs.enableRoll ? '1' : '0');
+            sb.Append(rcs.enableX ? '1' : '0');
+            sb.Append(rcs.enableY ? '1' : '0');
+            sb.Append(rcs.enableZ ? '1' : '0');
+            sb.Append(rcs.useThrottle ? '1' : '0').Append('|');
+            sb.Append(rcs.thrustPercentage.ToString("F1", inv)).Append('|');
+
+            if (rcs.atmosphereCurve != null)
+            {
+                ConfigNode acNode = cfg.AddNode("atmosphereCurve");
+                rcs.atmosphereCurve.Save(acNode);
+                if (rcs.atmosphereCurve.Curve != null)
+                {
+                    Keyframe[] keys = rcs.atmosphereCurve.Curve.keys;
+                    for (int i = 0; i < keys.Length; i++)
+                    {
+                        sb.Append(keys[i].time.ToString("F2", inv)).Append(':')
+                          .Append(keys[i].value.ToString("F1", inv)).Append(',');
+                    }
+                }
+            }
+            sb.Append('|');
+
+            if (rcs.useThrustCurve && rcs.thrustCurve != null)
+            {
+                ConfigNode tcNode = cfg.AddNode("thrustCurve");
+                rcs.thrustCurve.Save(tcNode);
+                sb.Append("TC|");
+            }
+
+            if (rcs.propellants != null && rcs.propellants.Count > 0)
+            {
+                for (int i = 0; i < rcs.propellants.Count; i++)
+                {
+                    Propellant pr = rcs.propellants[i];
+                    if (pr == null || string.IsNullOrEmpty(pr.name)) continue;
+                    ConfigNode pn = cfg.AddNode("PROPELLANT");
+                    pn.AddValue("name", pr.name);
+                    pn.AddValue("ratio", pr.ratio.ToString("R", inv));
+                    pn.AddValue("resourceFlowMode", pr.GetFlowMode().ToString());
+                    pn.AddValue("DrawGauge", pr.drawStackGauge);
+                    pn.AddValue("ignoreForIsp", pr.ignoreForIsp);
+
+                    sb.Append(pr.name).Append(':').Append(pr.ratio.ToString("F4", inv)).Append(':')
+                      .Append(pr.GetFlowMode()).Append(';');
+                }
+            }
+            else
+            {
+                ConfigNode pn = cfg.AddNode("PROPELLANT");
+                pn.AddValue("name", rcs.resourceName ?? "MonoPropellant");
+                pn.AddValue("ratio", "1.0");
+                pn.AddValue("resourceFlowMode", rcs.resourceFlowMode ?? "STAGE_PRIORITY_FLOW");
+                sb.Append(rcs.resourceName ?? "MonoPropellant").Append(":1;");
+            }
+
+            actionMask = KSPActionGroup.None;
+            BaseAction toggleAct = rcs.Actions != null ? rcs.Actions["ToggleAction"] : null;
+            if (toggleAct != null) actionMask = toggleAct.actionGroup;
+
+            specSig = sb.ToString();
+            return cfg;
+        }
+
+        private static ConfigNode FindSourceEffectNode(Part srcPart, string runningEffectName)
+        {
+            if (srcPart == null || srcPart.partInfo == null || string.IsNullOrEmpty(runningEffectName)) return null;
+            ConfigNode partCfg = srcPart.partInfo.partConfig;
+            if (partCfg == null) return null;
+            ConfigNode effectsRoot = partCfg.GetNode("EFFECTS");
+            return effectsRoot != null ? effectsRoot.GetNode(runningEffectName) : null;
+        }
+
+        private static ConfigNode FindSourceWaterfallNodeForRcs(Part srcPart, string origThrusterTf)
+        {
+            if (srcPart == null || srcPart.partInfo == null) return null;
+            SoftInterop.EnsureInitialized();
+            if (SoftInterop.WaterfallModuleType == null) return null;
+
+            // 1. Prefer live prefab ModuleWaterfallFX.config (contains exact post-MM controllers & templates!)
+            Part prefab = srcPart.partInfo.partPrefab;
+            ConfigNode fallback = null;
+            if (prefab != null && SoftInterop.WfConfig != null)
+            {
+                for (int i = 0; i < prefab.Modules.Count; i++)
+                {
+                    PartModule pm = prefab.Modules[i];
+                    if (pm == null || !SoftInterop.WaterfallModuleType.IsAssignableFrom(pm.GetType())) continue;
+                    ConfigNode cfg = SoftInterop.WfConfig.GetValue(pm) as ConfigNode;
+                    if (cfg == null) continue;
+                    if (WaterfallNodeMatchesRcs(cfg, origThrusterTf, out bool exact))
+                    {
+                        if (exact) return cfg;
+                        if (fallback == null) fallback = cfg;
+                    }
+                }
+            }
+
+            // 2. Fallback to partConfig MODULE nodes
+            if (fallback == null && srcPart.partInfo.partConfig != null)
+            {
+                ConfigNode[] mods = srcPart.partInfo.partConfig.GetNodes("MODULE");
+                for (int i = 0; i < mods.Length; i++)
+                {
+                    if (!string.Equals(mods[i].GetValue("name"), "ModuleWaterfallFX", StringComparison.Ordinal)) continue;
+                    if (WaterfallNodeMatchesRcs(mods[i], origThrusterTf, out bool exact))
+                    {
+                        if (exact) return mods[i];
+                        if (fallback == null) fallback = mods[i];
+                    }
+                }
+            }
+
+            return fallback;
+        }
+
+        private static bool WaterfallNodeMatchesRcs(ConfigNode wfNode, string origThrusterTf, out bool exactMatch)
+        {
+            exactMatch = false;
+            if (wfNode == null) return false;
+            ConfigNode[] ctrls = wfNode.GetNodes("CONTROLLER");
+            for (int i = 0; i < ctrls.Length; i++)
+            {
+                string linked = ctrls[i].GetValue("linkedTo");
+                if (!string.Equals(linked, "rcs", StringComparison.OrdinalIgnoreCase)) continue;
+                string tf = ctrls[i].GetValue("thrusterTransformName");
+                if (string.IsNullOrEmpty(tf))
+                    return true;
+                if (string.Equals(tf, origThrusterTf, StringComparison.Ordinal))
+                {
+                    exactMatch = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static string BuildFxAndWaterfallSignature(ConfigNode fxNode, ConfigNode wfNode, float tsFactor)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var sb = new System.Text.StringBuilder(64);
+            sb.Append("S").Append(tsFactor.ToString("F3", inv)).Append('|');
+            if (fxNode != null)
+            {
+                for (int i = 0; i < fxNode.nodes.Count; i++)
+                {
+                    ConfigNode sub = fxNode.nodes[i];
+                    sb.Append(sub.name).Append(':');
+                    string clip = sub.GetValue("clip") ?? sub.GetValue("modelName") ?? string.Empty;
+                    sb.Append(clip).Append(',');
+                }
+            }
+            sb.Append('|');
+            if (wfNode != null)
+            {
+                ConfigNode[] tmpls = wfNode.GetNodes("TEMPLATE");
+                for (int i = 0; i < tmpls.Length; i++)
+                {
+                    sb.Append(tmpls[i].GetValue("templateName") ?? string.Empty).Append('@')
+                      .Append(tmpls[i].GetValue("scale") ?? string.Empty).Append('@')
+                      .Append(tmpls[i].GetValue("position") ?? string.Empty).Append(',');
+                }
+                ConfigNode[] effs = wfNode.GetNodes("EFFECT");
+                for (int i = 0; i < effs.Length; i++)
+                    sb.Append("E:").Append(effs[i].GetValue("name") ?? string.Empty).Append(',');
+            }
+            return sb.ToString();
+        }
+
+        private static void PatchTransformNamesRecursive(ConfigNode node, string origTf, string newTf)
+        {
+            if (node == null) return;
+            for (int i = 0; i < node.values.Count; i++)
+            {
+                ConfigNode.Value v = node.values[i];
+                if (string.Equals(v.name, "transformName", StringComparison.Ordinal) &&
+                    (string.IsNullOrEmpty(origTf) || string.Equals(v.value, origTf, StringComparison.Ordinal)))
+                {
+                    v.value = newTf;
+                }
+            }
+            for (int i = 0; i < node.nodes.Count; i++)
+                PatchTransformNamesRecursive(node.nodes[i], origTf, newTf);
+        }
+
+        private static ConfigNode BuildPatchedWaterfallConfig(ConfigNode srcWf, int groupId, string origTf, string newTf, float tsFactor)
+        {
+            ConfigNode copy = srcWf.CreateCopy();
+            copy.name = "MODULE";
+            copy.SetValue("name", "ModuleWaterfallFX", createIfNotFound: true);
+            copy.SetValue("moduleID", "BPNP_WF_G" + groupId, createIfNotFound: true);
+
+            // Bind every RCS controller strictly to this group's namespaced ModuleRCSFX transform!
+            ConfigNode[] ctrls = copy.GetNodes("CONTROLLER");
+            for (int i = 0; i < ctrls.Length; i++)
+            {
+                string linked = ctrls[i].GetValue("linkedTo");
+                if (string.Equals(linked, "rcs", StringComparison.OrdinalIgnoreCase))
+                    ctrls[i].SetValue("thrusterTransformName", newTf, createIfNotFound: true);
+            }
+
+            bool scalePlume = Mathf.Abs(tsFactor - 1f) > 0.005f;
+            ConfigNode[] tmpls = copy.GetNodes("TEMPLATE");
+            for (int i = 0; i < tmpls.Length; i++)
+            {
+                ConfigNode tn = tmpls[i];
+                tn.SetValue("overrideParentTransform", newTf, createIfNotFound: true);
+                if (scalePlume)
+                {
+                    if (tn.HasValue("position"))
+                        tn.SetValue("position", KSPUtil.WriteVector(KSPUtil.ParseVector3(tn.GetValue("position")) * tsFactor));
+                    if (tn.HasValue("scale"))
+                        tn.SetValue("scale", KSPUtil.WriteVector(KSPUtil.ParseVector3(tn.GetValue("scale")) * tsFactor));
+                }
+            }
+
+            ConfigNode[] effs = copy.GetNodes("EFFECT");
+            for (int i = 0; i < effs.Length; i++)
+            {
+                ConfigNode en = effs[i];
+                string pName = en.GetValue("parentName");
+                if (string.IsNullOrEmpty(pName) || string.Equals(pName, origTf, StringComparison.Ordinal))
+                    en.SetValue("parentName", newTf, createIfNotFound: true);
+            }
+
+            return copy;
+        }
+
+        /// <summary>
+        /// Idempotently attaches (or re-binds after Alt+Click copy) a real KSP ModuleRCS/ModuleRCSFX
+        /// for each absorbed RCS group on part.Modules so KSP, MechJeb2, Delta-V, PAW, Action Groups,
+        /// and ProtoPartSnapshot.Load all treat it 100% natively!
+        /// </summary>
+        private void EnsureAbsorbedRcsModulesAttached(bool startImmediatelyInEditor)
+        {
+            if (part == null || _rcsGroups.Count == 0) return;
+
+            _spawnedRcsModules.Clear();
+            var existingRcs = part.GetComponents<ModuleRCS>();
+
+            for (int i = 0; i < _rcsGroups.Count; i++)
+            {
+                RcsGroupRecord grp = _rcsGroups[i];
+                if (grp.RcsModuleConfig == null) continue;
+
+                // Check if already attached (idempotent for OnWasCopied / repeated calls / append)
+                ModuleRCS found = null;
+                for (int e = 0; e < existingRcs.Length; e++)
+                {
+                    if (existingRcs[e] != null &&
+                        string.Equals(existingRcs[e].thrusterTransformName, grp.ThrusterTransformName, StringComparison.Ordinal))
+                    {
+                        found = existingRcs[e];
+                        break;
+                    }
+                }
+
+                if (found == null)
+                {
+                    ConfigNode modCfg = grp.RcsModuleConfig.CreateCopy();
+                    modCfg.name = "MODULE";
+                    modCfg.SetValue("name", grp.ModuleTypeName, createIfNotFound: true);
+                    modCfg.SetValue("stagingEnabled", "False", createIfNotFound: true);
+                    modCfg.SetValue("thrusterTransformName", grp.ThrusterTransformName, createIfNotFound: true);
+                    if (grp.ModuleTypeName == "ModuleRCSFX")
+                        modCfg.SetValue("runningEffectName", grp.RunningEffectName, createIfNotFound: true);
+
+                    PartModule added = part.AddModule(modCfg, forceAwake: true);
+                    found = added as ModuleRCS;
+                    if (found != null)
+                    {
+                        found.stagingEnabled = false;
+                        if (grp.ActionGroupMask != KSPActionGroup.None)
+                        {
+                            BaseAction ta = found.Actions != null ? found.Actions["ToggleAction"] : null;
+                            if (ta != null) ta.actionGroup |= grp.ActionGroupMask;
+                        }
+                        if (startImmediatelyInEditor && HighLogic.LoadedSceneIsEditor)
+                        {
+                            try
+                            {
+                                found.OnStart(StartState.Editor);
+                                found.OnStartFinished(StartState.Editor);
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.LogWarning("[BestPartIsNoPart] Absorbed RCS Editor start warning: " + ex.Message);
+                            }
+                        }
+                    }
+                }
+
+                if (found != null)
+                    _spawnedRcsModules.Add(found);
+            }
+        }
+
+        private void RemoveSpawnedRcsModules()
+        {
+            if (part == null)
+            {
+                _spawnedRcsModules.Clear();
+                return;
+            }
+
+            // Collect both tracked modules AND any leftover BPNP_RCS_G* ModuleRCS on this part
+            var toRemove = new List<ModuleRCS>(_spawnedRcsModules.Count);
+            var allRcs = part.GetComponents<ModuleRCS>();
+            for (int i = 0; i < allRcs.Length; i++)
+            {
+                ModuleRCS r = allRcs[i];
+                if (r == null) continue;
+                if (_spawnedRcsModules.Contains(r) ||
+                    (!string.IsNullOrEmpty(r.thrusterTransformName) &&
+                     r.thrusterTransformName.StartsWith("BPNP_RCS_G", StringComparison.Ordinal)))
+                {
+                    toRemove.Add(r);
+                }
+            }
+
+            for (int i = 0; i < toRemove.Count; i++)
+            {
+                ModuleRCS r = toRemove[i];
+                try { r.DeactivateFX(); } catch { }
+                try { part.RemoveModule(r); }
+                catch { UnityEngine.Object.Destroy(r); }
+            }
+
+            _spawnedRcsModules.Clear();
+        }
+
+        private void SyncLiveRcsModulesToGroups()
+        {
+            if (_rcsGroups.Count == 0 || part == null) return;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var allRcs = part.GetComponents<ModuleRCS>();
+
+            for (int i = 0; i < _rcsGroups.Count; i++)
+            {
+                RcsGroupRecord grp = _rcsGroups[i];
+                if (grp.RcsModuleConfig == null) continue;
+
+                ModuleRCS live = null;
+                for (int r = 0; r < allRcs.Length; r++)
+                {
+                    if (allRcs[r] != null &&
+                        string.Equals(allRcs[r].thrusterTransformName, grp.ThrusterTransformName, StringComparison.Ordinal))
+                    {
+                        live = allRcs[r];
+                        break;
+                    }
+                }
+                if (live == null) continue;
+
+                grp.RcsModuleConfig.SetValue("rcsEnabled", live.rcsEnabled.ToString(), createIfNotFound: true);
+                grp.RcsModuleConfig.SetValue("thrustPercentage", live.thrustPercentage.ToString("R", inv), createIfNotFound: true);
+                grp.RcsModuleConfig.SetValue("enableYaw", live.enableYaw.ToString(), createIfNotFound: true);
+                grp.RcsModuleConfig.SetValue("enablePitch", live.enablePitch.ToString(), createIfNotFound: true);
+                grp.RcsModuleConfig.SetValue("enableRoll", live.enableRoll.ToString(), createIfNotFound: true);
+                grp.RcsModuleConfig.SetValue("enableX", live.enableX.ToString(), createIfNotFound: true);
+                grp.RcsModuleConfig.SetValue("enableY", live.enableY.ToString(), createIfNotFound: true);
+                grp.RcsModuleConfig.SetValue("enableZ", live.enableZ.ToString(), createIfNotFound: true);
+                grp.RcsModuleConfig.SetValue("useThrottle", live.useThrottle.ToString(), createIfNotFound: true);
+                grp.RcsModuleConfig.SetValue("fullThrust", live.fullThrust.ToString(), createIfNotFound: true);
+
+                BaseAction ta = live.Actions != null ? live.Actions["ToggleAction"] : null;
+                if (ta != null) grp.ActionGroupMask = ta.actionGroup;
+            }
+        }
+
+        private void ApplyRcsTransformNamesForSlot(int slotIdx, Transform slotTf)
+        {
+            if (slotTf == null || _rcsGroups.Count == 0) return;
+
+            for (int g = 0; g < _rcsGroups.Count; g++)
+            {
+                RcsGroupRecord grp = _rcsGroups[g];
+                for (int b = 0; b < grp.Bindings.Count; b++)
+                {
+                    if (grp.Bindings[b].WeldSlotIndex != slotIdx) continue;
+                    string origName = grp.Bindings[b].OrigThrusterTransformName;
+                    if (string.IsNullOrEmpty(origName)) continue;
+
+                    // Rename ONLY active-variant transforms to grp.ThrusterTransformName; rename inactive-variant
+                    // copies (e.g. InternalRCS's 5 unused angle GameObjects) so ModuleRCS.FixedUpdate skips them!
+                    RenameRcsTransformsRecursive(slotTf, slotTf, origName, grp.ThrusterTransformName);
+                }
+            }
+        }
+
+        private static void RenameRcsTransformsRecursive(Transform cur, Transform slotRoot, string origName, string activeNewName)
+        {
+            if (cur == null) return;
+            if (cur != slotRoot && string.Equals(cur.name, origName, StringComparison.Ordinal))
+            {
+                cur.name = BPNPTransformUtils.IsTransformActiveWithinRoot(cur, slotRoot)
+                    ? activeNewName
+                    : "_bpnp_inactive_rcs";
+            }
+            for (int i = 0; i < cur.childCount; i++)
+                RenameRcsTransformsRecursive(cur.GetChild(i), slotRoot, origName, activeNewName);
+        }
+
+        private void EnsureAbsorbedRcsEffectsLoaded()
+        {
+            if (part == null || _rcsGroups.Count == 0) return;
+
+            var fxWrapper = new ConfigNode("EFFECTS");
+            bool anyNew = false;
+
+            for (int i = 0; i < _rcsGroups.Count; i++)
+            {
+                RcsGroupRecord grp = _rcsGroups[i];
+                if (grp.EffectNode == null || string.IsNullOrEmpty(grp.RunningEffectName)) continue;
+                if (!_loadedRcsEffectNames.Add(grp.RunningEffectName)) continue;
+
+                ConfigNode copy = grp.EffectNode.CreateCopy();
+                copy.name = grp.RunningEffectName;
+                fxWrapper.AddNode(copy);
+                anyNew = true;
+            }
+
+            if (anyNew)
+            {
+                try
+                {
+                    part.LoadEffects(fxWrapper);
+                    part.InitializeEffects();
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[BestPartIsNoPart] Absorbed RCS LoadEffects warning: " + ex.Message);
+                }
+            }
+        }
+
+        private void RefreshSpawnedRcsModules(bool reinitWaterfall)
+        {
+            if (part == null || _rcsGroups.Count == 0) return;
+            BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfallIfFlight: reinitWaterfall);
+        }
+
+        private void SpawnAbsorbedWaterfallModulesInFlight()
+        {
+            if (!HighLogic.LoadedSceneIsFlight || part == null || _rcsGroups.Count == 0) return;
+            SoftInterop.EnsureInitialized();
+            if (SoftInterop.WaterfallModuleType == null || SoftInterop.WfConfig == null) return;
+
+            ClearSpawnedWaterfallComponents();
+
+            for (int i = 0; i < _rcsGroups.Count; i++)
+            {
+                RcsGroupRecord grp = _rcsGroups[i];
+                if (grp.WaterfallConfig == null) continue;
+
+                try
+                {
+                    // Attach as Unity Component (outside part.Modules) so ProtoPartSnapshot NEVER serializes
+                    // a foreign ModuleWaterfallFX that would NRE in Waterfall.FetchConfigFromPrefab() on quickload,
+                    // while Unity's Start()/LateUpdate(), MoarPlumes, and WaterfallTaaFix all discover it natively!
+                    var wfComp = part.gameObject.AddComponent(SoftInterop.WaterfallModuleType) as PartModule;
+                    if (wfComp == null) continue;
+
+                    wfComp.part = part;
+                    if (SoftInterop.WfModuleId != null)
+                        SoftInterop.WfModuleId.SetValue(wfComp, "BPNP_WF_G" + grp.GroupId);
+                    SoftInterop.WfConfig.SetValue(wfComp, grp.WaterfallConfig.CreateCopy());
+                    _spawnedWaterfallComponents.Add(wfComp);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[BestPartIsNoPart] Absorbed Waterfall RCS init warning: " + ex.Message);
+                }
+            }
+        }
+
+        private void ClearSpawnedWaterfallComponents()
+        {
+            for (int i = 0; i < _spawnedWaterfallComponents.Count; i++)
+            {
+                PartModule wf = _spawnedWaterfallComponents[i];
+                if (wf != null) UnityEngine.Object.Destroy(wf);
+            }
+            _spawnedWaterfallComponents.Clear();
+        }
+
+        private void ApplyDepthMaskToSlot(Transform slotTf, WeldedPartRecord rec)
+        {
+            if (slotTf == null || rec == null || string.IsNullOrEmpty(rec.DepthMaskTransform)) return;
+
+            Shader depthShader = Shader.Find(string.IsNullOrEmpty(rec.DepthMaskShader) ? "DepthMask" : rec.DepthMaskShader)
+                                 ?? Shader.Find("DepthMask");
+            if (depthShader == null) return;
+
+            if (_sharedDepthMaskMat == null)
+            {
+                _sharedDepthMaskMat = new Material(depthShader)
+                {
+                    name = "BPNP_SharedDepthMask",
+                    renderQueue = rec.DepthMaskQueue
+                };
+                _ownedDepthMaskMaterials.Add(_sharedDepthMaskMat);
+            }
+
+            // 1. Collect all mask transforms inside this absorbed slot
+            var maskSet = new HashSet<Transform>();
+            CollectNamedTransformsRecursive(slotTf, rec.DepthMaskTransform, maskSet);
+            if (maskSet.Count == 0) return;
+
+            // 2. Lower renderQueue on this absorbed slot's recessed body renderers ONLY (Anchor stays at 2000!)
+            Transform bodyRoot = string.IsNullOrEmpty(rec.DepthMaskBodyTransform)
+                ? slotTf
+                : (ClusterGeometryBuilder.FindChildRecursive(slotTf, rec.DepthMaskBodyTransform) ?? slotTf);
+
+            var rends = bodyRoot.GetComponentsInChildren<Renderer>(includeInactive: true);
+            for (int i = 0; i < rends.Length; i++)
+            {
+                Renderer r = rends[i];
+                if (r == null || maskSet.Contains(r.transform)) continue;
+
+                Material[] mats = r.sharedMaterials;
+                if (mats == null || mats.Length == 0) continue;
+                bool anyChanged = false;
+                for (int m = 0; m < mats.Length; m++)
+                {
+                    Material srcMat = mats[m];
+                    if (srcMat == null) continue;
+                    int rq = srcMat.renderQueue;
+                    if (rq > rec.DepthMaskQueue)
+                    {
+                        int targetQ = rec.DepthMaskMeshQueue + (rq - 2000) / 2;
+                        mats[m] = GetOrCreateQueuedBodyMaterial(srcMat, targetQ);
+                        anyChanged = true;
+                    }
+                }
+                if (anyChanged) r.sharedMaterials = mats;
+            }
+
+            // 3. Assign shared DepthMask cutout material to every mask renderer in this slot
+            foreach (Transform maskTf in maskSet)
+            {
+                Renderer mr = maskTf != null ? maskTf.GetComponent<Renderer>() : null;
+                if (mr == null) continue;
+                mr.sharedMaterial = _sharedDepthMaskMat;
+            }
+        }
+
+        private Material GetOrCreateQueuedBodyMaterial(Material baseMat, int targetQueue)
+        {
+            long key = ((long)baseMat.GetInstanceID() << 32) | (uint)targetQueue;
+            if (_depthMaskBodyMatCache.TryGetValue(key, out Material cached) && cached != null)
+                return cached;
+
+            var clone = new Material(baseMat)
+            {
+                name = baseMat.name + "_BPNP_Q" + targetQueue,
+                renderQueue = targetQueue
+            };
+            _depthMaskBodyMatCache[key] = clone;
+            _ownedDepthMaskMaterials.Add(clone);
+            return clone;
+        }
+
+        private void DisposeOwnedDepthMaskMaterials()
+        {
+            for (int i = 0; i < _ownedDepthMaskMaterials.Count; i++)
+            {
+                Material m = _ownedDepthMaskMaterials[i];
+                if (m != null) UnityEngine.Object.Destroy(m);
+            }
+            _ownedDepthMaskMaterials.Clear();
+            _depthMaskBodyMatCache.Clear();
+            _sharedDepthMaskMat = null;
+        }
+
+        private static void CollectNamedTransformsRecursive(Transform root, string targetName, HashSet<Transform> results)
+        {
+            if (root == null) return;
+            if (string.Equals(root.name, targetName, StringComparison.Ordinal))
+                results.Add(root);
+            for (int i = 0; i < root.childCount; i++)
+                CollectNamedTransformsRecursive(root.GetChild(i), targetName, results);
+        }
+
+        #endregion
 
         private void ApplyWeldColliderLod()
         {
@@ -1642,17 +2850,25 @@ namespace BestPartIsNoPart
 
             bool hasRw = active && HasAbsorbedRw;
             bool hasGen = active && HasAbsorbedGen;
-            if (hasRw && hasGen)
-                weldedFuncDisplay = $"RW {absorbedRwPitch:F1}/{absorbedRwYaw:F1}/{absorbedRwRoll:F1} kNm | RTG +{absorbedGenEcRate:F2} EC/s";
-            else if (hasRw)
-                weldedFuncDisplay = $"RW {absorbedRwPitch:F1}/{absorbedRwYaw:F1}/{absorbedRwRoll:F1} kNm ({absorbedRwEcRate:F2} EC/s)";
-            else if (hasGen)
-                weldedFuncDisplay = $"RTG +{absorbedGenEcRate:F2} EC/s";
+            bool hasRcs = active && HasAbsorbedRcs;
+            if (hasRw || hasGen || hasRcs)
+            {
+                var funcSegs = new List<string>(3);
+                if (hasRcs)
+                    funcSegs.Add($"RCS ({AbsorbedRcsPartCount}x -> {_rcsGroups.Count} mod{(_rcsGroups.Count == 1 ? "" : "s")})");
+                if (hasRw)
+                    funcSegs.Add($"RW {absorbedRwPitch:F1}/{absorbedRwYaw:F1}/{absorbedRwRoll:F1} kNm");
+                if (hasGen)
+                    funcSegs.Add($"RTG +{absorbedGenEcRate:F2} EC/s");
+                weldedFuncDisplay = string.Join(" | ", funcSegs.ToArray());
+            }
             else
+            {
                 weldedFuncDisplay = string.Empty;
+            }
 
             BaseField funcFld = Fields[nameof(weldedFuncDisplay)];
-            if (funcFld != null) { funcFld.guiActive = hasRw || hasGen; funcFld.guiActiveEditor = hasRw || hasGen; }
+            if (funcFld != null) { funcFld.guiActive = hasRw || hasGen || hasRcs; funcFld.guiActiveEditor = hasRw || hasGen || hasRcs; }
 
             BaseField rwEnFld = Fields[nameof(absorbedRwEnabled)];
             if (rwEnFld != null) { rwEnFld.guiActive = hasRw; rwEnFld.guiActiveEditor = hasRw; }

@@ -36,6 +36,24 @@ namespace BestPartIsNoPart
         public static PropertyInfo WfFXProp;
         public static MethodInfo WfGetEffectTransforms;
         public static MethodInfo WfInitialize;
+        public static FieldInfo WfConfig;
+        public static FieldInfo WfModuleId;
+        public static FieldInfo WfStarted;
+
+        // DepthMask (ReStock ModuleRestockDepthMask or standalone ModuleDepthMask)
+        public static Type RestockDepthMaskType;
+        public static FieldInfo RdmMaskTransform;
+        public static FieldInfo RdmBodyTransform;
+        public static FieldInfo RdmShaderName;
+        public static FieldInfo RdmMeshRenderQueue;
+        public static FieldInfo RdmMaskRenderQueue;
+
+        public static Type StandaloneDepthMaskType;
+        public static FieldInfo SdmMaskTransform;
+        public static FieldInfo SdmBodyTransform;
+        public static FieldInfo SdmShaderName;
+        public static FieldInfo SdmMeshRenderQueue;
+        public static FieldInfo SdmMaskRenderQueue;
 
         // SystemHeat
         public static Type SystemHeatEngineType;
@@ -146,6 +164,30 @@ namespace BestPartIsNoPart
                 WfFXProp = WaterfallModuleType.GetProperty("FX", any);
                 WfGetEffectTransforms = WaterfallEffectType.GetMethod("GetEffectTransforms", any);
                 WfInitialize = WaterfallModuleType.GetMethod("Initialize", any);
+                WfConfig = WaterfallModuleType.GetField("config", any);
+                WfModuleId = WaterfallModuleType.GetField("moduleID", any);
+                WfStarted = WaterfallModuleType.GetField("started", any);
+            }
+
+            // DepthMask (ReStock or standalone)
+            RestockDepthMaskType = AccessTools.TypeByName("Restock.ModuleRestockDepthMask");
+            if (RestockDepthMaskType != null)
+            {
+                RdmMaskTransform = RestockDepthMaskType.GetField("maskTransform", any);
+                RdmBodyTransform = RestockDepthMaskType.GetField("bodyTransform", any);
+                RdmShaderName = RestockDepthMaskType.GetField("shaderName", any);
+                RdmMeshRenderQueue = RestockDepthMaskType.GetField("meshRenderQueue", any);
+                RdmMaskRenderQueue = RestockDepthMaskType.GetField("maskRenderQueue", any);
+            }
+
+            StandaloneDepthMaskType = AccessTools.TypeByName("ModuleDepthMask") ?? AccessTools.TypeByName("DepthMask.ModuleDepthMask");
+            if (StandaloneDepthMaskType != null)
+            {
+                SdmMaskTransform = StandaloneDepthMaskType.GetField("maskTransform", any);
+                SdmBodyTransform = StandaloneDepthMaskType.GetField("bodyTransform", any);
+                SdmShaderName = StandaloneDepthMaskType.GetField("shaderName", any);
+                SdmMeshRenderQueue = StandaloneDepthMaskType.GetField("meshRenderQueue", any);
+                SdmMaskRenderQueue = StandaloneDepthMaskType.GetField("maskRenderQueue", any);
             }
 
             // SystemHeat
@@ -275,6 +317,78 @@ namespace BestPartIsNoPart
                 AccessTools.TypeByName("FerramAerospaceResearch.FARPartGeometry.GeometryPartModule") != null ||
                 AccessTools.TypeByName("FerramAerospaceResearch.FARAeroComponents.FARVesselAero") != null ||
                 AccessTools.TypeByName("FerramAerospaceResearch.FARBaseAerodynamics") != null;
+        }
+
+        /// <summary>
+        /// Reads DepthMask settings (ReStock ModuleRestockDepthMask or standalone ModuleDepthMask)
+        /// from a part without any hard DLL dependency.
+        /// </summary>
+        public static bool TryReadDepthMaskConfig(
+            Part part,
+            out string maskTransform,
+            out string bodyTransform,
+            out string shaderName,
+            out int meshRenderQueue,
+            out int maskRenderQueue)
+        {
+            maskTransform = string.Empty;
+            bodyTransform = string.Empty;
+            shaderName = "DepthMask";
+            meshRenderQueue = 1000;
+            maskRenderQueue = 1999;
+
+            if (part == null || part.Modules == null) return false;
+            EnsureInitialized();
+
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                PartModule pm = part.Modules[i];
+                if (pm == null) continue;
+                Type t = pm.GetType();
+
+                if (RestockDepthMaskType != null && RestockDepthMaskType.IsAssignableFrom(t))
+                {
+                    maskTransform = (RdmMaskTransform?.GetValue(pm) as string) ?? string.Empty;
+                    bodyTransform = (RdmBodyTransform?.GetValue(pm) as string) ?? string.Empty;
+                    shaderName = (RdmShaderName?.GetValue(pm) as string) ?? "DepthMask";
+                    if (RdmMeshRenderQueue != null && RdmMeshRenderQueue.GetValue(pm) is int mq) meshRenderQueue = mq;
+                    if (RdmMaskRenderQueue != null && RdmMaskRenderQueue.GetValue(pm) is int mkq) maskRenderQueue = mkq;
+                    if (!string.IsNullOrEmpty(maskTransform)) return true;
+                }
+                else if (StandaloneDepthMaskType != null && StandaloneDepthMaskType.IsAssignableFrom(t))
+                {
+                    maskTransform = (SdmMaskTransform?.GetValue(pm) as string) ?? string.Empty;
+                    bodyTransform = (SdmBodyTransform?.GetValue(pm) as string) ?? string.Empty;
+                    shaderName = (SdmShaderName?.GetValue(pm) as string) ?? "DepthMask";
+                    if (SdmMeshRenderQueue != null && SdmMeshRenderQueue.GetValue(pm) is int mq) meshRenderQueue = mq;
+                    if (SdmMaskRenderQueue != null && SdmMaskRenderQueue.GetValue(pm) is int mkq) maskRenderQueue = mkq;
+                    if (!string.IsNullOrEmpty(maskTransform)) return true;
+                }
+            }
+
+            // Fallback: inspect partConfig MODULE nodes in case DepthMask plugin isn't loaded or uses a custom namespace
+            ConfigNode partCfg = part.partInfo != null ? part.partInfo.partConfig : null;
+            if (partCfg != null)
+            {
+                ConfigNode[] modNodes = partCfg.GetNodes("MODULE");
+                for (int i = 0; i < modNodes.Length; i++)
+                {
+                    string modName = modNodes[i].GetValue("name");
+                    if (modName == "ModuleRestockDepthMask" || modName == "ModuleDepthMask")
+                    {
+                        maskTransform = modNodes[i].GetValue("maskTransform") ?? string.Empty;
+                        bodyTransform = modNodes[i].GetValue("bodyTransform") ?? string.Empty;
+                        shaderName = modNodes[i].GetValue("shaderName") ?? "DepthMask";
+                        if (modNodes[i].HasValue("meshRenderQueue") && int.TryParse(modNodes[i].GetValue("meshRenderQueue"), out int mq))
+                            meshRenderQueue = mq;
+                        if (modNodes[i].HasValue("maskRenderQueue") && int.TryParse(modNodes[i].GetValue("maskRenderQueue"), out int mkq))
+                            maskRenderQueue = mkq;
+                        if (!string.IsNullOrEmpty(maskTransform)) return true;
+                    }
+                }
+            }
+
+            return false;
         }
     }
 

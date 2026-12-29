@@ -206,11 +206,252 @@ namespace BestPartIsNoPart
             return true;
         }
 
+        // Modules disallowed on RCS-Host-Only Anchors (never host RCS on moving control surfaces, wheels, robotics,
+        // engines, staging/docking/parachutes, deployables, procedural parts, launch clamps, or compound parts).
+        private static readonly HashSet<string> RcsHostBlacklist = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "ModuleEngines",
+            "ModuleEnginesFX",
+            "ModuleControlSurface",
+            "ModuleAeroSurface",
+            "FARControllableSurface",
+            "ModuleWheelBase",
+            "ModuleWheelSuspension",
+            "KSPWheelBase",
+            "ModuleDeployableSolarPanel",
+            "ModuleDeployableRadiator",
+            "ModuleDeployableAntenna",
+            "ModuleDeployablePart",
+            "ModuleDecouple",
+            "ModuleAnchoredDecoupler",
+            "ModuleDockingNode",
+            "ModuleGrappleNode",
+            "ModuleParachute",
+            "RealChuteModule",
+            "RealChuteFAR",
+            "LaunchClamp",
+            "ModuleProceduralFairing",
+            "ProceduralPart",
+            "CModuleStrut",
+            "CModuleFuelLine",
+            "CompoundPartModule",
+            "ModuleBPNPEngineCluster",
+            "ModuleBPNPRcsArray",
+            "ModuleBPNPDeployableArray",
+            "WBIPropSpinner",
+            "WBIHoverController"
+        };
+
+        // Extra modules disallowed on an absorbable standalone RCS part
+        private static readonly HashSet<string> RcsAbsorbExtraBlacklist = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "ModuleEngines",
+            "ModuleEnginesFX",
+            "ModuleLight",
+            "ModuleGimbal",
+            "ModuleResourceIntake",
+            "ModuleDataTransmitter",
+            "ModuleActiveRadiator",
+            "ModuleSystemHeatRadiator",
+            "ModuleRadioisotopeGenerator",
+            "FissionReactor",
+            "ModuleSystemHeatFissionReactor",
+            "ModuleAlternator",
+            "ModuleBPNPEngineCluster",
+            "ModuleBPNPDeployableArray"
+        };
+
+        /// <summary>
+        /// Returns true if this part is a standalone single-block RCS part safe to absorb into its host part
+        /// (including InternalRCS, stock RV-105 / Linear RCS, ReStock, and modded chemical/cold-gas/electric RCS).
+        /// </summary>
+        public static bool IsAbsorbableRcsPart(Part part, out string reason)
+        {
+            reason = null;
+            if (part == null || part.partInfo == null)
+            {
+                reason = "Invalid part";
+                return false;
+            }
+            if (part.CrewCapacity > 0)
+            {
+                reason = "Crewed part (Anchor-Only)";
+                return false;
+            }
+            if (part is CompoundPart)
+            {
+                reason = "Strut / Fuel Line";
+                return false;
+            }
+
+            bool hasRcs = false;
+            if (part.Modules != null)
+            {
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm == null) continue;
+                    string typeName = pm.GetType().Name;
+
+                    if (pm is ModuleRCS)
+                    {
+                        hasRcs = true;
+                        continue;
+                    }
+                    if (pm is ModuleBPNPRcsArray rcsArr)
+                    {
+                        if (rcsArr.TotalBlockCount > 1)
+                        {
+                            reason = "RCS Array active (set to 1x to absorb)";
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (pm is ModuleBPNPSymmetryMerge sm)
+                    {
+                        if (sm.IsMerged)
+                        {
+                            reason = "Unmerge symmetry first";
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (pm is ModuleBPNPWeld weld)
+                    {
+                        if (weld.IsWelded)
+                        {
+                            reason = "Already welded";
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (pm is ModuleGenerator gen)
+                    {
+                        if (!IsSafeAbsorbableGenerator(gen, out _))
+                        {
+                            reason = "Unsupported generator";
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (RcsAbsorbExtraBlacklist.Contains(typeName) || pm is ModuleEngines || pm is ModuleLight ||
+                        typeName.IndexOf("Fission", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        typeName.IndexOf("Radioisotope", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        reason = "Active module: " + typeName;
+                        return false;
+                    }
+                    if (IsHardBlacklisted(typeName, pm))
+                    {
+                        reason = "Blacklisted: " + typeName;
+                        return false;
+                    }
+                }
+            }
+
+            if (!hasRcs)
+            {
+                reason = "No ModuleRCS";
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if an absorbable RCS part is a flush/internal/physicsless RCS thruster
+        /// (e.g. InternalRCS mod parts, DepthMask-recessed RCS, or PhysicsSignificance = 1 RCS blocks).
+        /// </summary>
+        public static bool IsInternalOrFlushRcsPart(Part part)
+        {
+            if (part == null || part.partInfo == null) return false;
+            string name = part.partInfo.name;
+            if (!string.IsNullOrEmpty(name) && name.StartsWith("nesdIR", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (part.physicalSignificance == Part.PhysicalSignificance.NONE)
+                return true;
+            return SoftInterop.TryReadDepthMaskConfig(part, out _, out _, out _, out _, out _);
+        }
+
         /// <summary>
         /// Returns true if this part is safe to be ABSORBED into a welded assembly
-        /// (always uncrewed, non-command, passive structural/tank/battery + optional Reaction Wheel or always-on RTG).
+        /// (uncrewed passive structural/tank/battery/RW/RTG OR standalone single-block RCS thruster).
         /// </summary>
-        public static bool IsWeldAbsorbablePart(Part part, out string reason) => IsWeldEligiblePart(part, out reason);
+        public static bool IsWeldAbsorbablePart(Part part, out string reason)
+        {
+            if (IsWeldEligiblePart(part, out reason))
+                return true;
+            if (IsAbsorbableRcsPart(part, out string rcsReason))
+            {
+                reason = null;
+                return true;
+            }
+            // If part actually has ModuleRCS, surface the RCS-specific reason (e.g. "RCS Array active")
+            if (part != null && part.FindModuleImplementing<ModuleRCS>() != null && !string.IsNullOrEmpty(rcsReason))
+                reason = rcsReason;
+            return false;
+        }
+
+        /// <summary>
+        /// Returns true if this part is an RCS-Host-Only Anchor (e.g. Cargo Bay, Static Lifting Fuselage, Intake)
+        /// that may host absorbed RCS thrusters cleanly while never absorbing structural tank chains.
+        /// </summary>
+        public static bool IsRcsHostOnlyAnchorPart(Part part, bool allowAlreadyWelded = false)
+        {
+            if (part == null || part.partInfo == null) return false;
+            if (part is CompoundPart) return false;
+            if (IsWeldAnchorEligiblePartInternal(part, allowAlreadyWelded, out _)) return false;
+
+            if (part.Modules != null)
+            {
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm == null) continue;
+                    string typeName = pm.GetType().Name;
+
+                    if (pm is ModuleBPNPSymmetryMerge sm && sm.IsMerged) return false;
+                    if (!allowAlreadyWelded && pm is ModuleBPNPWeld weld && weld.IsWelded) return false;
+
+                    // Do not let a standalone RCS block act as an RCS host for other RCS blocks
+                    if (pm is ModuleRCS && part.CrewCapacity <= 0 && !HasCommandModule(part) &&
+                        part.FindModuleImplementing<ModuleCargoBay>() == null &&
+                        part.FindModuleImplementing<ModuleLiftingSurface>() == null)
+                        return false;
+
+                    if (RcsHostBlacklist.Contains(typeName) ||
+                        pm is ModuleEngines || pm is ModuleControlSurface || pm is ModuleAeroSurface ||
+                        pm is ModuleWheelBase || pm is ModuleDeployablePart ||
+                        pm is ModuleDecouple || pm is ModuleAnchoredDecoupler ||
+                        pm is ModuleDockingNode || pm is ModuleParachute || pm is ModuleProceduralFairing ||
+                        typeName.StartsWith("ModuleRobotic", StringComparison.Ordinal) ||
+                        typeName.StartsWith("KSPWheel", StringComparison.Ordinal) ||
+                        typeName.StartsWith("Procedural", StringComparison.Ordinal) ||
+                        typeName.StartsWith("FARControllable", StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return part.FindModuleImplementing<ModuleBPNPWeld>() != null;
+        }
+
+        /// <summary>
+        /// Returns true if this part may host absorbed RCS thrusters (either any normal Weld Anchor
+        /// OR an RCS-Host-Only Anchor like a Cargo Bay / Lifting Fuselage / Intake).
+        /// </summary>
+        public static bool IsRcsHostAnchorEligiblePart(Part part, out string reason, bool allowAlreadyWelded = false)
+        {
+            if (IsWeldAnchorEligiblePartInternal(part, allowAlreadyWelded, out reason))
+                return true;
+            if (IsRcsHostOnlyAnchorPart(part, allowAlreadyWelded))
+            {
+                reason = null;
+                return true;
+            }
+            return false;
+        }
 
         /// <summary>
         /// Returns true if this part is a Crewed habitat/pod that may act ONLY as the surviving Weld Anchor.
@@ -228,7 +469,7 @@ namespace BestPartIsNoPart
         /// Returns true if this part is either a Crewed or Probe Command Anchor-Only part (never absorbed).
         /// </summary>
         public static bool IsAnchorOnlyPart(Part part) =>
-            part != null && (part.CrewCapacity > 0 || HasCommandModule(part)) && IsWeldAnchorEligiblePart(part, out _);
+            part != null && (part.CrewCapacity > 0 || HasCommandModule(part)) && IsWeldAnchorEligiblePartInternal(part, allowAlreadyWelded: true, out _);
 
         private static bool HasCommandModule(Part part)
         {
@@ -242,7 +483,10 @@ namespace BestPartIsNoPart
         /// Returns true if this part may serve as the surviving root Anchor of a welded assembly
         /// (either any passive weldable part OR a safe Crewed habitat/lab/pod OR a safe Probe/Command Core).
         /// </summary>
-        public static bool IsWeldAnchorEligiblePart(Part part, out string reason)
+        public static bool IsWeldAnchorEligiblePart(Part part, out string reason) =>
+            IsWeldAnchorEligiblePartInternal(part, allowAlreadyWelded: false, out reason);
+
+        private static bool IsWeldAnchorEligiblePartInternal(Part part, bool allowAlreadyWelded, out string reason)
         {
             if (part == null || part.partInfo == null)
             {
@@ -251,7 +495,7 @@ namespace BestPartIsNoPart
             }
             bool isSpecialAnchor = part.CrewCapacity > 0 || HasCommandModule(part);
             if (!isSpecialAnchor)
-                return IsWeldEligiblePart(part, out reason);
+                return IsWeldEligiblePartInternal(part, allowAlreadyWelded, out reason);
 
             reason = null;
             if (part is CompoundPart)
@@ -273,7 +517,7 @@ namespace BestPartIsNoPart
                         reason = "Unmerge symmetry first";
                         return false;
                     }
-                    if (pm is ModuleBPNPWeld weld && weld.IsWelded)
+                    if (!allowAlreadyWelded && pm is ModuleBPNPWeld weld && weld.IsWelded)
                     {
                         reason = "Already welded (Unweld first)";
                         return false;
@@ -296,7 +540,10 @@ namespace BestPartIsNoPart
             return true;
         }
 
-        public static bool IsWeldEligiblePart(Part part, out string reason)
+        public static bool IsWeldEligiblePart(Part part, out string reason) =>
+            IsWeldEligiblePartInternal(part, allowAlreadyWelded: false, out reason);
+
+        private static bool IsWeldEligiblePartInternal(Part part, bool allowAlreadyWelded, out string reason)
         {
             reason = null;
             if (part == null || part.partInfo == null)
@@ -328,7 +575,7 @@ namespace BestPartIsNoPart
                         reason = "Unmerge symmetry first";
                         return false;
                     }
-                    if (pm is ModuleBPNPWeld weld && weld.IsWelded)
+                    if (!allowAlreadyWelded && pm is ModuleBPNPWeld weld && weld.IsWelded)
                     {
                         reason = "Already welded (Unweld first)";
                         return false;
@@ -795,6 +1042,60 @@ namespace BestPartIsNoPart
             if (liveModel == null || prefabModel == null) return;
 
             CaptureVisualDiffRecursive(prefabModel, liveModel, string.Empty, dst);
+        }
+
+        /// <summary>
+        /// Pre-launch visual diff capture for parts whose OnStart() has not executed yet
+        /// (e.g. fresh ShipConstruct loaded right before AssembleForLaunch).
+        /// Records ModulePartVariants.SelectedVariant without polluting disIdx from unstarted prefab transforms.
+        /// </summary>
+        public static void CaptureVisualDiffForPreLaunch(Part part, ConfigNode dst)
+        {
+            if (part == null || dst == null) return;
+
+            var mpv = part.FindModuleImplementing<ModulePartVariants>();
+            if (mpv != null && mpv.variantList != null && mpv.variantList.Count > 0)
+            {
+                try
+                {
+                    PartVariant sel = mpv.SelectedVariant;
+                    if (sel != null && !string.IsNullOrEmpty(sel.Name))
+                        dst.AddValue("variantName", sel.Name);
+                }
+                catch { }
+                return;
+            }
+
+            // If no ModulePartVariants but B9PartSwitch ran UpdateOnStart during pre-launch prep, capture its mesh diff
+            SoftInterop.EnsureInitialized();
+            if (SoftInterop.B9PartSwitchType != null && part.Modules != null)
+            {
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm != null && SoftInterop.B9PartSwitchType.IsAssignableFrom(pm.GetType()))
+                    {
+                        CaptureVisualDiff(part, dst);
+                        return;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Returns true iff every transform along the chain from target up to root (inclusive) has activeSelf == true.
+        /// Works reliably even when an ancestor above root is temporarily inactive.
+        /// </summary>
+        public static bool IsTransformActiveWithinRoot(Transform target, Transform root)
+        {
+            Transform cur = target;
+            while (cur != null)
+            {
+                if (!cur.gameObject.activeSelf) return false;
+                if (cur == root) return true;
+                cur = cur.parent;
+            }
+            return true;
         }
 
         private static void CaptureVisualDiffRecursive(Transform pref, Transform live, string idxPath, ConfigNode dst)

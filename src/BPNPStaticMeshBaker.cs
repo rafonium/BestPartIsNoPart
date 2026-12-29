@@ -181,7 +181,15 @@ namespace BestPartIsNoPart
                 bool allSubmeshesValid = true;
                 for (int s = 0; s < subCount; s++)
                 {
-                    if (mats[s] == null || mesh.GetTopology(s) != MeshTopology.Triangles)
+                    Material mat = mats[s];
+                    if (mat == null || mesh.GetTopology(s) != MeshTopology.Triangles)
+                    {
+                        allSubmeshesValid = false;
+                        break;
+                    }
+                    // Never bake DepthMask Z-buffer cutout meshes (e.g. InternalRCS / ReStock recess cutouts)
+                    if (mat.shader != null && mat.shader.name != null &&
+                        mat.shader.name.IndexOf("DepthMask", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         allSubmeshesValid = false;
                         break;

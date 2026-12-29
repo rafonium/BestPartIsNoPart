@@ -72,6 +72,18 @@ namespace BestPartIsNoPart
             toolTip = "Refresh rate for read-only PAW text displays (default 15 Hz cuts Gen-0 string allocations by ~75% at 60 FPS).")]
         public int pawLabelTargetHz = 15;
 
+        // --- Phase 5: Transparent Pre-Launch RCS Auto-Bake ---
+
+        [GameParameters.CustomParameterUI(
+            "Auto-Absorb RCS on Launch",
+            toolTip = "Transparently absorbs standalone surface-attached RCS blocks (including InternalRCS) into their parent parts right before Flight spawn. Your VAB/SPH .craft stays 100% intact and editable when you Revert to VAB/SPH.")]
+        public bool enableAutoAbsorbRcsOnLaunch = true;
+
+        [GameParameters.CustomParameterUI(
+            "Launch Auto-Absorb: InternalRCS Only",
+            toolTip = "When enabled, only InternalRCS / flush DepthMask / physicsless RCS thrusters are auto-absorbed on launch. When disabled (recommended), all safe standalone RCS blocks are absorbed into their parent parts.")]
+        public bool autoAbsorbInternalRcsOnly = false;
+
         public override void SetDifficultyPreset(GameParameters.Preset preset)
         {
             // No difficulty-dependent presets; keep user's performance choices intact.
@@ -87,6 +99,8 @@ namespace BestPartIsNoPart
                 return enablePortraitThrottle;
             if (name == nameof(pawLabelTargetHz))
                 return enablePawLabelThrottle;
+            if (name == nameof(autoAbsorbInternalRcsOnly))
+                return enableAutoAbsorbRcsOnLaunch;
             return true;
         }
 

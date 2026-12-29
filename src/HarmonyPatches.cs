@@ -172,6 +172,28 @@ namespace BestPartIsNoPart
                 if (pawAeroUpdate != null)
                     harmony.Patch(pawAeroUpdate, prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(PawReadOnlyDisplay_UpdateItem_Prefix)));
 
+                // 9. Transparent Pre-Launch RCS Auto-Bake (Phase 5): runs AFTER ShipConstruction.CreateBackup
+                //    (keeping Revert to VAB/SPH 100% unmodified) and BEFORE Vessel / Part.Start / FAR / Waterfall!
+                MethodInfo assembleForLaunch = AccessTools.Method(
+                    typeof(ShipConstruction),
+                    "AssembleForLaunch",
+                    new[]
+                    {
+                        typeof(ShipConstruct), typeof(string), typeof(string), typeof(string),
+                        typeof(Game), typeof(VesselCrewManifest), typeof(bool), typeof(bool),
+                        typeof(bool), typeof(bool), typeof(Orbit), typeof(bool), typeof(bool)
+                    });
+                if (assembleForLaunch != null)
+                {
+                    harmony.Patch(
+                        assembleForLaunch,
+                        prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(ShipConstruction_AssembleForLaunch_Prefix)));
+                }
+                else
+                {
+                    Debug.LogWarning("[BestPartIsNoPart] Could not resolve ShipConstruction.AssembleForLaunch overload; Pre-Launch RCS Auto-Bake inactive.");
+                }
+
                 Debug.Log("[BestPartIsNoPart] Harmony interop patches initialized successfully.");
             }
             catch (Exception ex)
@@ -457,6 +479,19 @@ namespace BestPartIsNoPart
         {
             if (!BPNPPerfGuardState.PawLabelThrottleEnabled) return true;
             return BPNPPerfGuardState.ShouldAllowPawLabelUpdate(hasExistingText: true);
+        }
+
+        private static void ShipConstruction_AssembleForLaunch_Prefix(ShipConstruct ship, bool fromShipAssembly)
+        {
+            if (!fromShipAssembly || ship == null) return;
+            try
+            {
+                BPNPPreLaunchRcsBaker.TryAutoAbsorbOnLaunch(ship);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[BestPartIsNoPart] Pre-Launch RCS Auto-Bake failed (proceeding with unmodified craft): " + ex);
+            }
         }
     }
 }
