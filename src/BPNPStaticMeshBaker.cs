@@ -111,7 +111,8 @@ namespace BestPartIsNoPart
             Part part,
             Transform modelRoot,
             HashSet<Renderer> extraExcludedRenderers = null,
-            List<Transform> onlyUnderRoots = null)
+            List<Transform> onlyUnderRoots = null,
+            bool skipColorChangerAutoScan = false)
         {
             if (part == null || modelRoot == null) return null;
 
@@ -121,7 +122,7 @@ namespace BestPartIsNoPart
                 : null;
             HashSet<string> excludedNames = null;
             bool skipAllForColorChanger = false;
-            if (onlyUnderRoots == null)
+            if (onlyUnderRoots == null && !skipColorChangerAutoScan)
                 CollectColorChangerExclusions(part, ref excludedRenderers, ref excludedNames, ref skipAllForColorChanger);
             if (skipAllForColorChanger) return null;
 
@@ -343,8 +344,10 @@ namespace BestPartIsNoPart
                 };
                 combined.CombineMeshes(chunk.ToArray(), mergeSubMeshes: true, useMatrices: true, hasLightmapData: false);
                 combined.RecalculateBounds();
-                // Free CPU-side mesh memory immediately after uploading to GPU VRAM
-                combined.UploadMeshData(markNoLongerReadable: true);
+                // Free CPU-side mesh memory after GPU upload unless FAR / FARRedux is installed
+                // (FAR's voxelizer reads mesh.vertices/triangles on the CPU; keeping readable makes FAR 100% compatible & faster).
+                SoftInterop.EnsureInitialized();
+                combined.UploadMeshData(markNoLongerReadable: !SoftInterop.IsFarInstalled);
 
                 go = new GameObject(BakedObjectPrefix + bakedIndex)
                 {

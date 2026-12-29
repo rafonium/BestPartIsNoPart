@@ -108,6 +108,9 @@ namespace BestPartIsNoPart
         public static MethodInfo KerbalAvatarUpdate;
         public static MethodInfo KerbalSeatCamUpdate;
 
+        // Ferram Aerospace Research (FAR / FARContinued / FARRedux)
+        public static bool IsFarInstalled;
+
         public static void EnsureInitialized()
         {
             if (_initialized) return;
@@ -266,6 +269,12 @@ namespace BestPartIsNoPart
             // Kerbal portrait camera
             KerbalAvatarUpdate = typeof(Kerbal).GetMethod("kerbalAvatarUpdate", any);
             KerbalSeatCamUpdate = typeof(Kerbal).GetMethod("kerbalSeatCamUpdate", any, null, new[] { typeof(Camera) }, null);
+
+            // Ferram Aerospace Research (FAR / FARContinued / FARRedux)
+            IsFarInstalled =
+                AccessTools.TypeByName("FerramAerospaceResearch.FARPartGeometry.GeometryPartModule") != null ||
+                AccessTools.TypeByName("FerramAerospaceResearch.FARAeroComponents.FARVesselAero") != null ||
+                AccessTools.TypeByName("FerramAerospaceResearch.FARBaseAerodynamics") != null;
         }
     }
 
@@ -2200,6 +2209,119 @@ namespace BestPartIsNoPart
                     break;
                 }
             }
+        }
+
+        /// <summary>
+        /// Collects every dynamic renderer on a clustered engine part (gimbal subtrees, ModuleColorChanger
+        /// emissive nozzles, constraint pistons/links, throttle animations, and jettison shrouds) so
+        /// BPNPStaticMeshBaker only bakes truly rigid powerhead/turbopump/mount geometry in Flight.
+        /// </summary>
+        public HashSet<Renderer> CollectDynamicEngineRenderers(Part part, HashSet<string> shroudNames, out bool abortBake)
+        {
+            abortBake = false;
+            var excluded = new HashSet<Renderer>();
+            if (part == null) return excluded;
+
+            // 1. Exclude every renderer under any gimbalTransform subtree
+            var gimbals = part.GetComponents<ModuleGimbal>();
+            if (gimbals != null)
+            {
+                for (int i = 0; i < gimbals.Length; i++)
+                {
+                    ModuleGimbal g = gimbals[i];
+                    if (g == null || g.gimbalTransforms == null) continue;
+                    for (int k = 0; k < g.gimbalTransforms.Count; k++)
+                        AddSubtreeRenderers(g.gimbalTransforms[k], excluded);
+                }
+            }
+
+            // 2. Exclude every renderer controlled by ModuleColorChanger (nozzle heat/throttle glow)
+            var changers = part.GetComponents<ModuleColorChanger>();
+            if (changers != null && changers.Length > 0)
+            {
+                var excludedNames = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < changers.Length; i++)
+                {
+                    ModuleColorChanger cc = changers[i];
+                    if (cc == null) continue;
+                    if (cc.includedRenderers != null && cc.includedRenderers.Count > 0)
+                    {
+                        for (int k = 0; k < cc.includedRenderers.Count; k++)
+                            if (!string.IsNullOrEmpty(cc.includedRenderers[k])) excludedNames.Add(cc.includedRenderers[k]);
+                    }
+                    else
+                    {
+                        // Unscoped ModuleColorChanger animates the entire engine mesh -> do not bake
+                        abortBake = true;
+                        return excluded;
+                    }
+                }
+
+                if (ColorChangers != null)
+                {
+                    for (int i = 0; i < ColorChangers.Length; i++)
+                    {
+                        Renderer[] all = ColorChangers[i]?.AllRenderers;
+                        if (all == null) continue;
+                        for (int k = 0; k < all.Length; k++)
+                            if (all[k] != null) excluded.Add(all[k]);
+                    }
+                }
+
+                if (excludedNames.Count > 0)
+                {
+                    Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
+                    if (modelRoot != null)
+                    {
+                        var rends = modelRoot.GetComponentsInChildren<Renderer>(true);
+                        for (int i = 0; i < rends.Length; i++)
+                            if (rends[i] != null && excludedNames.Contains(rends[i].gameObject.name))
+                                excluded.Add(rends[i]);
+                    }
+                }
+            }
+
+            // 3. Exclude per-clone gimbal piston / constraint movers & targets
+            if (Constraints != null)
+            {
+                for (int i = 0; i < Constraints.Length; i++)
+                {
+                    AddSubtreeRenderers(Constraints[i].Mover, excluded);
+                    AddSubtreeRenderers(Constraints[i].Target, excluded);
+                }
+            }
+
+            // 4. Exclude jettison shrouds & thrust transforms
+            Transform root = ClusterGeometryBuilder.FindModelRoot(part);
+            if (root != null && shroudNames != null && shroudNames.Count > 0)
+            {
+                var rends = root.GetComponentsInChildren<Renderer>(true);
+                for (int i = 0; i < rends.Length; i++)
+                {
+                    Renderer r = rends[i];
+                    if (r == null) continue;
+                    Transform cur = r.transform;
+                    while (cur != null && cur != root)
+                    {
+                        if (shroudNames.Contains(cur.name))
+                        {
+                            excluded.Add(r);
+                            break;
+                        }
+                        cur = cur.parent;
+                    }
+                }
+            }
+
+            return excluded;
+        }
+
+        private static void AddSubtreeRenderers(Transform root, HashSet<Renderer> dst)
+        {
+            if (root == null) return;
+            var rends = root.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < rends.Length; i++)
+                if (rends[i] != null) dst.Add(rends[i]);
         }
 
         public static int ResolveSlotIndex(Transform t, Transform[] slotRoots)

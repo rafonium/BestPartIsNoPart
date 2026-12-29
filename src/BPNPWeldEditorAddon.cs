@@ -28,7 +28,8 @@ namespace BestPartIsNoPart
         private enum HudTab
         {
             Weld = 0,
-            Optimizer = 1
+            Optimizer = 1,
+            Cluster = 2
         }
 
         private enum OptimizerHighlightKind
@@ -36,7 +37,28 @@ namespace BestPartIsNoPart
             None = 0,
             Mergeable = 1,
             Struts = 2,
-            RcsSymmetry = 3
+            RcsSymmetry = 3,
+            AutoCompactPreview = 4
+        }
+
+        private enum PresetCategory
+        {
+            Basic = 0,
+            Inline = 1,
+            Grid = 2,
+            Ring = 3,
+            Heavy = 4,
+            Custom = 5
+        }
+
+        private sealed class PlannedWeldIsland
+        {
+            public Part PrimaryAnchor;
+            public List<Part> PrimaryAbsorbed;
+            public List<Tuple<Part, List<Part>>> Branches;
+            public int RootDepth;
+            public int SavedParts;
+            public string AnchorLabel;
         }
 
         private static readonly Color ColorAnchor = new Color(0.15f, 0.88f, 1.0f, 1f);
@@ -46,19 +68,30 @@ namespace BestPartIsNoPart
         private static readonly Color ColorHoverWelded = new Color(0.95f, 0.45f, 1.0f, 1f);
         private static readonly Color ColorHoverInvalid = new Color(1.0f, 0.25f, 0.25f, 1f);
         private static readonly Color ColorOptHighlight = new Color(1.0f, 0.78f, 0.15f, 1f);
+        private static readonly Color[] IslandPreviewPalette =
+        {
+            new Color(0.15f, 0.90f, 1.0f, 1f),
+            new Color(0.25f, 0.96f, 0.40f, 1f),
+            new Color(1.00f, 0.88f, 0.20f, 1f),
+            new Color(1.00f, 0.56f, 0.18f, 1f),
+            new Color(0.45f, 0.70f, 1.00f, 1f),
+            new Color(0.65f, 1.00f, 0.30f, 1f)
+        };
 
         private ApplicationLauncherButton _toolbarBtn;
         private Texture2D _iconTex;
+        private Texture2D _whiteTex;
 
         private bool _windowOpen;
         private HudTab _activeTab = HudTab.Weld;
         private bool _pickMode = true;
         private bool _autoIncludeSameParentSymmetry = true;
         private bool _optIncludeStruts = true;
+        private bool _optIncludeWelds = true;
         private bool _pickLockActive;
         private bool _hudLockActive;
 
-        private Rect _windowRect = new Rect(300f, 110f, 336f, 320f);
+        private Rect _windowRect = new Rect(290f, 100f, 366f, 360f);
 
         // --- Weld Selection State ---
         private readonly List<Part> _selectedList = new List<Part>(32);
@@ -67,15 +100,17 @@ namespace BestPartIsNoPart
         private Part _hoveredPart;
         private string _hoverReason = string.Empty;
         private bool _hoverEligible;
-        private bool _hoverIsCrewedAnchor;
+        private bool _hoverIsSpecialAnchor;
+        private string _hoverAnchorKind = string.Empty;
         private ModuleBPNPWeld _unweldTarget;
 
         // Cached weld validation state (recomputed ONLY when selection changes -> 0 per-frame GC!)
         private Part _anchorPart;
-        private bool _anchorIsCrewed;
+        private bool _anchorIsSpecial;
+        private string _anchorKindTag = string.Empty;
         private List<Part> _absorbedBfs = new List<Part>(32);
         private bool _selectionValid;
-        private string _validationMsg = "Click structural/tank parts (or a Crewed Hab as Anchor).";
+        private string _validationMsg = "Click structural/tank/RW/RTG parts (or Crewed/Probe Anchor).";
         private float _cachedDryMass;
         private float _cachedTotalMass;
         private int _cachedSymBranches = 1;
@@ -87,6 +122,7 @@ namespace BestPartIsNoPart
         private int _statSavedDeployable;
         private int _statSavedSymMerge;
         private int _statSavedWeld;
+        private int _statWeldedAssemblyCount;
         private int _statTotalSaved;
         private int _statEstDrawCallsSaved;
         private string _statBreakdownLine = string.Empty;
@@ -98,12 +134,23 @@ namespace BestPartIsNoPart
         private readonly List<CompoundPart> _optStruts = new List<CompoundPart>(16);
         private readonly List<List<Part>> _optWeldChains = new List<List<Part>>(8);
         private int _optWeldPotentialSaved;
+        private readonly List<PlannedWeldIsland> _autoCompactIslands = new List<PlannedWeldIsland>(8);
+        private int _autoCompactWeldSaved;
 
         private readonly List<Part> _optRcsSymParts = new List<Part>(16);
         private int _optRcsGroupCount;
         private int _optRcsPotentialSaved;
 
         private OptimizerHighlightKind _optHighlightMode = OptimizerHighlightKind.None;
+
+        // --- Cluster Studio State ---
+        private readonly List<ModuleBPNPEngineCluster> _studioEngines = new List<ModuleBPNPEngineCluster>(8);
+        private int _studioEngineIdx;
+        private PresetCategory _studioCategory = PresetCategory.Inline;
+        private string _studioRingScope = "All";
+        private float _studioCachedParentDiam = -1f;
+        private Part _studioCachedParentPart;
+        private Part _studioCachedEnginePart;
 
         // Reusable raycast buffer (zero per-frame allocations)
         private readonly RaycastHit[] _rayHits = new RaycastHit[32];
@@ -112,6 +159,7 @@ namespace BestPartIsNoPart
         private GUIStyle _bannerStyle;
         private GUIStyle _statusOkStyle;
         private GUIStyle _statusWarnStyle;
+        private GUIStyle _statusErrStyle;
         private GUIStyle _smallLabelStyle;
         private GUIStyle _tabActiveStyle;
         private bool _stylesInit;
@@ -146,6 +194,11 @@ namespace BestPartIsNoPart
             {
                 Destroy(_iconTex);
                 _iconTex = null;
+            }
+            if (_whiteTex != null)
+            {
+                Destroy(_whiteTex);
+                _whiteTex = null;
             }
         }
 
@@ -235,6 +288,8 @@ namespace BestPartIsNoPart
             RefreshCraftStatsAndAudit();
             if (_activeTab == HudTab.Optimizer && _optHighlightMode != OptimizerHighlightKind.None)
                 ApplyOptimizerHighlights();
+            else if (_activeTab == HudTab.Cluster)
+                HighlightStudioEngine();
         }
 
         #endregion
@@ -397,7 +452,8 @@ namespace BestPartIsNoPart
             if (p == null)
             {
                 _hoverEligible = false;
-                _hoverIsCrewedAnchor = false;
+                _hoverIsSpecialAnchor = false;
+                _hoverAnchorKind = string.Empty;
                 _hoverReason = string.Empty;
                 return;
             }
@@ -406,12 +462,14 @@ namespace BestPartIsNoPart
             if (w != null && w.IsWelded)
             {
                 _hoverEligible = false;
-                _hoverIsCrewedAnchor = false;
+                _hoverIsSpecialAnchor = false;
+                _hoverAnchorKind = string.Empty;
                 _hoverReason = $"Already welded ({w.WeldedPartCount} parts) — click to Unweld";
             }
             else if (BPNPPartSafety.IsWeldAbsorbablePart(p, out string absReason))
             {
-                _hoverIsCrewedAnchor = false;
+                _hoverIsSpecialAnchor = false;
+                _hoverAnchorKind = string.Empty;
                 if (w == null)
                 {
                     _hoverEligible = false;
@@ -423,25 +481,29 @@ namespace BestPartIsNoPart
                     _hoverReason = string.Empty;
                 }
             }
-            else if (BPNPPartSafety.IsCrewedAnchorOnly(p))
+            else if (BPNPPartSafety.IsAnchorOnlyPart(p))
             {
+                string kind = p.CrewCapacity > 0 ? "Crewed" : "Probe";
                 if (w == null)
                 {
                     _hoverEligible = false;
-                    _hoverIsCrewedAnchor = false;
-                    _hoverReason = "Crewed part lacks ModuleBPNPWeld";
+                    _hoverIsSpecialAnchor = false;
+                    _hoverAnchorKind = string.Empty;
+                    _hoverReason = kind + " anchor lacks ModuleBPNPWeld";
                 }
                 else
                 {
                     _hoverEligible = true;
-                    _hoverIsCrewedAnchor = true;
+                    _hoverIsSpecialAnchor = true;
+                    _hoverAnchorKind = kind;
                     _hoverReason = string.Empty;
                 }
             }
             else
             {
                 _hoverEligible = false;
-                _hoverIsCrewedAnchor = false;
+                _hoverIsSpecialAnchor = false;
+                _hoverAnchorKind = string.Empty;
                 _hoverReason = absReason;
             }
 
@@ -459,7 +521,7 @@ namespace BestPartIsNoPart
                 return;
             }
 
-            bool isCrewedAnchor = BPNPPartSafety.IsCrewedAnchorOnly(clicked);
+            bool isAnchorOnly = BPNPPartSafety.IsAnchorOnlyPart(clicked);
             if (!BPNPPartSafety.IsWeldAnchorEligiblePart(clicked, out string reason) || weldMod == null)
             {
                 ScreenMessages.PostScreenMessage("[BPNP Weld] Cannot select: " + (reason ?? "Part not weldable"), 2.5f, ScreenMessageStyle.UPPER_CENTER);
@@ -472,7 +534,7 @@ namespace BestPartIsNoPart
             if (removing)
             {
                 RemoveSelected(clicked);
-                if (!isCrewedAnchor && _autoIncludeSameParentSymmetry && clicked.symmetryCounterparts != null)
+                if (!isAnchorOnly && _autoIncludeSameParentSymmetry && clicked.symmetryCounterparts != null)
                 {
                     for (int i = 0; i < clicked.symmetryCounterparts.Count; i++)
                     {
@@ -485,7 +547,7 @@ namespace BestPartIsNoPart
             else
             {
                 AddSelected(clicked);
-                if (!isCrewedAnchor && _autoIncludeSameParentSymmetry && clicked.symmetryCounterparts != null)
+                if (!isAnchorOnly && _autoIncludeSameParentSymmetry && clicked.symmetryCounterparts != null)
                 {
                     for (int i = 0; i < clicked.symmetryCounterparts.Count; i++)
                     {
@@ -533,8 +595,8 @@ namespace BestPartIsNoPart
                 Part cur = queue.Dequeue();
                 if (cur == null) continue;
 
-                // Never climb upward past a Crewed Anchor-Only root (it must stay the root Anchor!)
-                if (!BPNPPartSafety.IsCrewedAnchorOnly(cur) &&
+                // Never climb upward past a Crewed or Probe Anchor-Only root (it must stay the root Anchor!)
+                if (!BPNPPartSafety.IsAnchorOnlyPart(cur) &&
                     cur.parent != null && !_selectedSet.Contains(cur.parent) && IsFloodFillCandidate(cur.parent))
                 {
                     AddSelected(cur.parent);
@@ -576,7 +638,8 @@ namespace BestPartIsNoPart
         private void RevalidateSelection()
         {
             _anchorPart = null;
-            _anchorIsCrewed = false;
+            _anchorIsSpecial = false;
+            _anchorKindTag = string.Empty;
             _absorbedBfs.Clear();
             _selectionValid = false;
             _cachedDryMass = 0f;
@@ -585,17 +648,18 @@ namespace BestPartIsNoPart
 
             if (_selectedList.Count == 0)
             {
-                _validationMsg = "Click structural/tank parts (or a Crewed Hab as Anchor).";
+                _validationMsg = "Click structural/tank/RW/RTG parts (or Crewed/Probe Anchor).";
                 return;
             }
 
             if (_selectedList.Count < 2)
             {
                 _anchorPart = _selectedList[0];
-                _anchorIsCrewed = BPNPPartSafety.IsCrewedAnchorOnly(_anchorPart);
+                _anchorIsSpecial = BPNPPartSafety.IsAnchorOnlyPart(_anchorPart);
+                _anchorKindTag = _anchorIsSpecial ? (_anchorPart.CrewCapacity > 0 ? "Crewed Anchor-Only" : "Probe Anchor-Only") : string.Empty;
                 ComputeMassPreview();
-                _validationMsg = _anchorIsCrewed
-                    ? "Crewed Anchor selected! Click '+ Connected Safe' or passive neighbors."
+                _validationMsg = _anchorIsSpecial
+                    ? $"{_anchorKindTag} selected! Click '+ Connected Safe' or passive neighbors."
                     : "Select at least 2 connected parts.";
                 return;
             }
@@ -622,7 +686,8 @@ namespace BestPartIsNoPart
             }
 
             _anchorPart = uniqueRoot;
-            _anchorIsCrewed = BPNPPartSafety.IsCrewedAnchorOnly(uniqueRoot);
+            _anchorIsSpecial = BPNPPartSafety.IsAnchorOnlyPart(uniqueRoot);
+            _anchorKindTag = _anchorIsSpecial ? (uniqueRoot.CrewCapacity > 0 ? "Crewed Anchor-Only" : "Probe Anchor-Only") : string.Empty;
 
             if (!BPNPPartSafety.IsWeldAnchorEligiblePart(uniqueRoot, out string rootErr) ||
                 uniqueRoot.FindModuleImplementing<ModuleBPNPWeld>() == null)
@@ -658,14 +723,14 @@ namespace BestPartIsNoPart
                 return;
             }
 
-            // Enforce Crewed Anchor-Only invariant: every absorbed part MUST be uncrewed passive!
+            // Enforce Crewed/Probe Anchor-Only invariant: every absorbed part MUST be uncrewed passive!
             for (int i = 0; i < _absorbedBfs.Count; i++)
             {
                 Part ap = _absorbedBfs[i];
                 if (!BPNPPartSafety.IsWeldAbsorbablePart(ap, out string absErr))
                 {
-                    _validationMsg = ap.CrewCapacity > 0
-                        ? $"Crewed part '{ap.partInfo.title}' can only be Anchor (root), not absorbed."
+                    _validationMsg = BPNPPartSafety.IsAnchorOnlyPart(ap)
+                        ? $"'{ap.partInfo.title}' can only be Anchor (root), not absorbed."
                         : $"Cannot absorb '{ap.partInfo.title}': {absErr}";
                     ComputeMassPreview();
                     return;
@@ -675,7 +740,7 @@ namespace BestPartIsNoPart
             // Symmetry consistency check
             if (_anchorPart.symmetryCounterparts != null && _anchorPart.symmetryCounterparts.Count > 0)
             {
-                var branches = TryBuildSymmetricBranches(_anchorPart, _absorbedBfs);
+                var branches = TryBuildSymmetricBranches(_anchorPart, _absorbedBfs, _selectedSet);
                 if (branches != null)
                 {
                     _cachedSymBranches = branches.Count;
@@ -709,10 +774,12 @@ namespace BestPartIsNoPart
             ComputeMassPreview();
             _selectionValid = true;
             int totalSaved = _absorbedBfs.Count * _cachedSymBranches;
-            string crewNote = _anchorIsCrewed ? " [Crewed Anchor: IVA & hatches kept]" : string.Empty;
+            string anchorNote = _anchorIsSpecial
+                ? (_anchorPart.CrewCapacity > 0 ? " [Crewed Anchor: IVA & hatches kept]" : " [Probe Anchor: Command & SAS kept]")
+                : string.Empty;
             _validationMsg = _cachedSymBranches > 1
-                ? $"Ready! {_cachedSymBranches}x symmetric branches (-{totalSaved} parts){crewNote}"
-                : $"Ready! {_selectedList.Count} -> 1 part (-{_absorbedBfs.Count} parts & joints){crewNote}";
+                ? $"Ready! {_cachedSymBranches}x symmetric branches (-{totalSaved} parts){anchorNote}"
+                : $"Ready! {_selectedList.Count} -> 1 part (-{_absorbedBfs.Count} parts & joints){anchorNote}";
         }
 
         private void ComputeMassPreview()
@@ -731,13 +798,13 @@ namespace BestPartIsNoPart
             _cachedTotalMass = tot;
         }
 
-        private List<Tuple<Part, List<Part>>> TryBuildSymmetricBranches(Part primaryAnchor, List<Part> primaryAbsorbed)
+        private static List<Tuple<Part, List<Part>>> TryBuildSymmetricBranches(Part primaryAnchor, List<Part> primaryAbsorbed, HashSet<Part> primarySet)
         {
             var anchors = new List<Part> { primaryAnchor };
             for (int i = 0; i < primaryAnchor.symmetryCounterparts.Count; i++)
             {
                 Part cp = primaryAnchor.symmetryCounterparts[i];
-                if (cp != null && cp != primaryAnchor && !_selectedSet.Contains(cp) && !anchors.Contains(cp))
+                if (cp != null && cp != primaryAnchor && (primarySet == null || !primarySet.Contains(cp)) && !anchors.Contains(cp))
                     anchors.Add(cp);
             }
 
@@ -795,7 +862,7 @@ namespace BestPartIsNoPart
             List<Tuple<Part, List<Part>>> branches;
             if (_anchorPart.symmetryCounterparts != null && _anchorPart.symmetryCounterparts.Count > 0)
             {
-                branches = TryBuildSymmetricBranches(_anchorPart, _absorbedBfs);
+                branches = TryBuildSymmetricBranches(_anchorPart, _absorbedBfs, _selectedSet);
                 if (branches == null) return;
             }
             else
@@ -846,6 +913,7 @@ namespace BestPartIsNoPart
             _statSavedDeployable = 0;
             _statSavedSymMerge = 0;
             _statSavedWeld = 0;
+            _statWeldedAssemblyCount = 0;
             _statTotalSaved = 0;
             _statEstDrawCallsSaved = 0;
             _statBreakdownLine = string.Empty;
@@ -856,9 +924,13 @@ namespace BestPartIsNoPart
             _optStruts.Clear();
             _optWeldChains.Clear();
             _optWeldPotentialSaved = 0;
+            _autoCompactIslands.Clear();
+            _autoCompactWeldSaved = 0;
             _optRcsSymParts.Clear();
             _optRcsGroupCount = 0;
             _optRcsPotentialSaved = 0;
+
+            RefreshStudioEngineList();
 
             ShipConstruct ship = EditorLogic.fetch != null ? EditorLogic.fetch.ship : null;
             if (ship == null || ship.Parts == null || ship.Parts.Count == 0) return;
@@ -886,7 +958,10 @@ namespace BestPartIsNoPart
 
                         if (pm is ModuleBPNPEngineCluster ec && ec.TotalEngineCount > 1)
                         {
-                            _statSavedCluster += ec.TotalEngineCount - 1;
+                            int s = ec.TotalEngineCount - 1;
+                            _statSavedCluster += s;
+                            if (ec.bakeStaticMeshes && ec.TotalEngineCount >= 4)
+                                _statEstDrawCallsSaved += s;
                         }
                         else if (pm is ModuleBPNPRcsArray rcs && rcs.TotalBlockCount > 1)
                         {
@@ -908,8 +983,9 @@ namespace BestPartIsNoPart
                         {
                             int s = w.WeldedPartCount - 1;
                             _statSavedWeld += s;
+                            _statWeldedAssemblyCount++;
                             if (w.bakeStaticMeshes && w.WeldedPartCount >= 3)
-                                _statEstDrawCallsSaved += Mathf.Max(1, w.WeldedPartCount - (p.CrewCapacity > 0 ? 2 : 1));
+                                _statEstDrawCallsSaved += Mathf.Max(1, w.WeldedPartCount - (BPNPPartSafety.IsAnchorOnlyPart(p) ? 2 : 1));
                         }
                     }
                 }
@@ -988,16 +1064,17 @@ namespace BestPartIsNoPart
                 _statBreakdownLine = string.Join(" | ", segs.ToArray());
             }
 
-            // Discover connected weldable chains (>= 3 parts, optionally anchored to a Crewed Hab parent!)
-            BuildWeldableChainsAudit(passiveWeldable);
+            // Discover connected weldable chains & build Stage-Safe Auto-Compact Weld Islands
+            BuildWeldableChainsAndAutoCompactPlan(passiveWeldable);
         }
 
-        private void BuildWeldableChainsAudit(HashSet<Part> passiveWeldable)
+        private void BuildWeldableChainsAndAutoCompactPlan(HashSet<Part> passiveWeldable)
         {
-            if (passiveWeldable.Count < 2) return;
+            if (passiveWeldable.Count < 1) return;
 
             var visited = new HashSet<Part>();
-            var usedCrewedAnchors = new HashSet<Part>();
+            var usedSpecialAnchors = new HashSet<Part>();
+            var claimedForPlan = new HashSet<Part>();
             var queue = new Queue<Part>();
 
             foreach (Part start in passiveWeldable)
@@ -1027,7 +1104,7 @@ namespace BestPartIsNoPart
                     }
                 }
 
-                // Find root of passive component
+                // Find unique root of passive component
                 Part compRoot = null;
                 for (int i = 0; i < comp.Count; i++)
                 {
@@ -1038,15 +1115,18 @@ namespace BestPartIsNoPart
                         break;
                     }
                 }
+                if (compRoot == null) continue;
 
-                // If attached directly to an eligible Crewed Anchor-Only part, include that Crewed Anchor as root!
-                if (compRoot != null && compRoot.parent != null &&
-                    !usedCrewedAnchors.Contains(compRoot.parent) &&
-                    BPNPPartSafety.IsCrewedAnchorOnly(compRoot.parent) &&
+                // If attached directly to an eligible Crewed or Probe Anchor-Only part, include that Anchor as root!
+                Part anchor = compRoot;
+                if (compRoot.parent != null &&
+                    !usedSpecialAnchors.Contains(compRoot.parent) &&
+                    BPNPPartSafety.IsAnchorOnlyPart(compRoot.parent) &&
                     compRoot.parent.FindModuleImplementing<ModuleBPNPWeld>() != null)
                 {
-                    usedCrewedAnchors.Add(compRoot.parent);
-                    comp.Insert(0, compRoot.parent);
+                    usedSpecialAnchors.Add(compRoot.parent);
+                    anchor = compRoot.parent;
+                    comp.Insert(0, anchor);
                 }
 
                 if (comp.Count >= 3)
@@ -1054,10 +1134,115 @@ namespace BestPartIsNoPart
                     _optWeldChains.Add(comp);
                     _optWeldPotentialSaved += comp.Count - 1;
                 }
+
+                // Build Stage-Safe Auto-Compact Weld Island (>= 2 parts, symmetry-verified, non-overlapping)
+                if (comp.Count < 2 || claimedForPlan.Contains(anchor)) continue;
+
+                var compSet = new HashSet<Part>(comp);
+                // Exclude any passive parts already claimed by Leaf Merge candidates if they are pure leaf radial duplicates?
+                // Actually: Auto-Compact runs Leaf Merges FIRST, and any remaining non-merged connected parts weld cleanly;
+                // build BFS strictly from anchor within compSet (respecting symmetry consistency).
+                var bfs = new List<Part>(comp.Count - 1);
+                var bfsQ = new Queue<Part>();
+                bfsQ.Enqueue(anchor);
+                while (bfsQ.Count > 0)
+                {
+                    Part cur = bfsQ.Dequeue();
+                    if (cur.children == null) continue;
+                    for (int i = 0; i < cur.children.Count; i++)
+                    {
+                        Part ch = cur.children[i];
+                        if (ch != null && compSet.Contains(ch) && !claimedForPlan.Contains(ch))
+                        {
+                            bfs.Add(ch);
+                            bfsQ.Enqueue(ch);
+                        }
+                    }
+                }
+                if (bfs.Count == 0) continue;
+
+                List<Tuple<Part, List<Part>>> branches;
+                if (anchor.symmetryCounterparts != null && anchor.symmetryCounterparts.Count > 0)
+                {
+                    branches = TryBuildSymmetricBranches(anchor, bfs, compSet);
+                    if (branches == null) continue;
+                }
+                else
+                {
+                    // Ensure no absorbed part leaves dangling symmetry counterparts outside compSet
+                    bool symOk = true;
+                    for (int i = 0; i < bfs.Count; i++)
+                    {
+                        Part ap = bfs[i];
+                        if (ap.symmetryCounterparts == null) continue;
+                        for (int c = 0; c < ap.symmetryCounterparts.Count; c++)
+                        {
+                            Part cp = ap.symmetryCounterparts[c];
+                            if (cp != null && !compSet.Contains(cp))
+                            {
+                                symOk = false;
+                                break;
+                            }
+                        }
+                        if (!symOk) break;
+                    }
+                    if (!symOk) continue;
+
+                    branches = new List<Tuple<Part, List<Part>>>(1)
+                    {
+                        new Tuple<Part, List<Part>>(anchor, bfs)
+                    };
+                }
+
+                // Check no overlap with already planned islands (e.g. symmetric booster already claimed)
+                bool overlap = false;
+                for (int b = 0; b < branches.Count && !overlap; b++)
+                {
+                    if (claimedForPlan.Contains(branches[b].Item1)) { overlap = true; break; }
+                    List<Part> abs = branches[b].Item2;
+                    for (int k = 0; k < abs.Count; k++)
+                        if (claimedForPlan.Contains(abs[k])) { overlap = true; break; }
+                }
+                if (overlap) continue;
+
+                int saved = 0;
+                for (int b = 0; b < branches.Count; b++)
+                {
+                    claimedForPlan.Add(branches[b].Item1);
+                    List<Part> abs = branches[b].Item2;
+                    saved += abs.Count;
+                    for (int k = 0; k < abs.Count; k++)
+                        claimedForPlan.Add(abs[k]);
+                }
+
+                _autoCompactIslands.Add(new PlannedWeldIsland
+                {
+                    PrimaryAnchor = anchor,
+                    PrimaryAbsorbed = bfs,
+                    Branches = branches,
+                    RootDepth = ComputeTreeDepth(anchor),
+                    SavedParts = saved,
+                    AnchorLabel = anchor.partInfo != null ? anchor.partInfo.title : anchor.name
+                });
+                _autoCompactWeldSaved += saved;
             }
 
-            // Sort descending by chain size so _optWeldChains[0] is always the biggest win
+            // Sort weld chains descending by size so _optWeldChains[0] is biggest manual Pick
             _optWeldChains.Sort((a, b) => b.Count.CompareTo(a.Count));
+            // Sort Auto-Compact islands deepest-first (bottom-up execution guarantees parent anchors stay valid!)
+            _autoCompactIslands.Sort((a, b) => b.RootDepth.CompareTo(a.RootDepth));
+        }
+
+        private static int ComputeTreeDepth(Part p)
+        {
+            int d = 0;
+            Part cur = p;
+            while (cur != null && cur.parent != null && d < 512)
+            {
+                d++;
+                cur = cur.parent;
+            }
+            return d;
         }
 
         private int RunMergeAllSafeLeafGroups(ShipConstruct ship, bool createUndoBackup)
@@ -1151,32 +1336,107 @@ namespace BestPartIsNoPart
             }
         }
 
-        private void RunOptimizeAllSafe()
+        private void RunAutoCompactEntireShip()
         {
             if (EditorLogic.fetch == null || EditorLogic.fetch.ship == null) return;
             ShipConstruct ship = EditorLogic.fetch.ship;
 
             bool hasMerge = _optMergeSaveableParts > 0;
             bool hasStruts = _optIncludeStruts && _optStruts.Count > 0;
-            if (!hasMerge && !hasStruts) return;
+            bool hasWelds = _optIncludeWelds && _autoCompactIslands.Count > 0;
+            if (!hasMerge && !hasStruts && !hasWelds) return;
 
             ClearAllHighlights();
             _optHighlightMode = OptimizerHighlightKind.None;
 
-            // Single Undo snapshot covers the entire 1-click optimization!
+            // Single Undo snapshot covers the entire Auto-Compact operation!
             EditorLogic.fetch.SetBackup();
 
-            int merged = hasMerge ? RunMergeAllSafeLeafGroups(ship, createUndoBackup: false) : 0;
-            int struts = hasStruts ? RunConvertStrutsToAutostrut(ship, createUndoBackup: false) : 0;
-            int total = merged + struts;
+            int welded = 0;
+            if (hasWelds)
+            {
+                // Run Stage-Safe Weld Islands FIRST (bottom-up) so radial batteries/RW/RTGs attached to tanks
+                // weld straight into the tank (1 part total) rather than being left separate by Leaf Merge!
+                for (int i = 0; i < _autoCompactIslands.Count; i++)
+                {
+                    PlannedWeldIsland island = _autoCompactIslands[i];
+                    if (island?.Branches == null) continue;
+                    for (int b = 0; b < island.Branches.Count; b++)
+                    {
+                        Part anchor = island.Branches[b].Item1;
+                        List<Part> abs = island.Branches[b].Item2;
+                        if (anchor == null || !ship.Contains(anchor)) continue;
+                        var wm = anchor.FindModuleImplementing<ModuleBPNPWeld>();
+                        if (wm == null || wm.IsWelded) continue;
 
+                        var liveAbs = new List<Part>(abs.Count);
+                        for (int k = 0; k < abs.Count; k++)
+                        {
+                            Part ap = abs[k];
+                            if (ap != null && ship.Contains(ap) && BPNPPartSafety.IsWeldAbsorbablePart(ap, out _))
+                                liveAbs.Add(ap);
+                        }
+                        if (liveAbs.Count == 0) continue;
+
+                        if (wm.ExecuteWeld(liveAbs, ship, out _))
+                            welded += liveAbs.Count;
+                    }
+                }
+            }
+
+            // Then merge all remaining safe leaf groups (lights, Sepratrons, radial RCS, static radiators/antennas,
+            // plus any radial batteries on non-weldable parents) and convert struts!
+            int merged = RunMergeAllSafeLeafGroups(ship, createUndoBackup: false);
+            int struts = hasStruts ? RunConvertStrutsToAutostrut(ship, createUndoBackup: false) : 0;
+
+            int total = merged + struts + welded;
             if (total > 0)
             {
                 GameEvents.onEditorShipModified.Fire(ship);
                 RefreshCraftStatsAndAudit();
                 ScreenMessages.PostScreenMessage(
-                    $"[BPNP Optimizer] Eliminated {total} part{(total == 1 ? "" : "s")} (Merged: -{merged}, Struts->Autostrut: -{struts}). Ctrl+Z to undo.",
-                    4.0f,
+                    $"[BPNP Auto-Compact] Eliminated {total} part{(total == 1 ? "" : "s")} (Weld: -{welded}, Merge: -{merged}, Struts: -{struts}). Ctrl+Z to undo.",
+                    4.5f,
+                    ScreenMessageStyle.UPPER_CENTER);
+            }
+            else
+            {
+                RefreshCraftStatsAndAudit();
+            }
+        }
+
+        private void RunUnweldAllAssemblies()
+        {
+            if (EditorLogic.fetch == null || EditorLogic.fetch.ship == null) return;
+            ShipConstruct ship = EditorLogic.fetch.ship;
+
+            var weldedMods = new List<ModuleBPNPWeld>(16);
+            for (int i = 0; i < ship.Parts.Count; i++)
+            {
+                var wm = ship.Parts[i]?.FindModuleImplementing<ModuleBPNPWeld>();
+                if (wm != null && wm.IsWelded) weldedMods.Add(wm);
+            }
+            if (weldedMods.Count == 0) return;
+
+            ClearAllHighlights();
+            _optHighlightMode = OptimizerHighlightKind.None;
+            EditorLogic.fetch.SetBackup();
+
+            int restored = 0;
+            for (int i = 0; i < weldedMods.Count; i++)
+            {
+                ModuleBPNPWeld wm = weldedMods[i];
+                if (wm != null && wm.part != null && wm.IsWelded && ship.Contains(wm.part))
+                    restored += wm.ExecuteUnweld(ship);
+            }
+
+            if (restored > 0)
+            {
+                GameEvents.onEditorShipModified.Fire(ship);
+                RefreshCraftStatsAndAudit();
+                ScreenMessages.PostScreenMessage(
+                    $"[BPNP] Expanded all welded assemblies (+{restored} editable part{(restored == 1 ? "" : "s")}).",
+                    3.5f,
                     ScreenMessageStyle.UPPER_CENTER);
             }
         }
@@ -1237,6 +1497,28 @@ namespace BestPartIsNoPart
                 case OptimizerHighlightKind.RcsSymmetry:
                     HighlightList(_optRcsSymParts, ColorAnchor);
                     break;
+                case OptimizerHighlightKind.AutoCompactPreview:
+                    if (_optIncludeWelds)
+                    {
+                        for (int i = 0; i < _autoCompactIslands.Count; i++)
+                        {
+                            Color islandCol = IslandPreviewPalette[i % IslandPreviewPalette.Length];
+                            PlannedWeldIsland isl = _autoCompactIslands[i];
+                            if (isl?.Branches == null) continue;
+                            for (int b = 0; b < isl.Branches.Count; b++)
+                            {
+                                HighlightSingle(isl.Branches[b].Item1, islandCol);
+                                HighlightList(isl.Branches[b].Item2, islandCol);
+                            }
+                        }
+                    }
+                    HighlightList(_optMergeHighlightParts, ColorHoverWelded);
+                    if (_optIncludeStruts)
+                    {
+                        for (int i = 0; i < _optStruts.Count; i++)
+                            HighlightSingle(_optStruts[i], Color.white);
+                    }
+                    break;
             }
         }
 
@@ -1285,7 +1567,7 @@ namespace BestPartIsNoPart
                 Color c;
                 var w = p.FindModuleImplementing<ModuleBPNPWeld>();
                 if (w != null && w.IsWelded) c = ColorHoverWelded;
-                else if (_hoverEligible) c = _hoverIsCrewedAnchor ? ColorHoverCrewedAnchor : ColorHoverValid;
+                else if (_hoverEligible) c = _hoverIsSpecialAnchor ? ColorHoverCrewedAnchor : ColorHoverValid;
                 else c = ColorHoverInvalid;
 
                 HighlightSingle(p, c);
@@ -1314,10 +1596,11 @@ namespace BestPartIsNoPart
             _hoveredPart = null;
             _unweldTarget = null;
             _anchorPart = null;
-            _anchorIsCrewed = false;
+            _anchorIsSpecial = false;
+            _anchorKindTag = string.Empty;
             _absorbedBfs.Clear();
             _selectionValid = false;
-            _validationMsg = "Click structural/tank parts (or a Crewed Hab as Anchor).";
+            _validationMsg = "Click structural/tank/RW/RTG parts (or Crewed/Probe Anchor).";
             _cachedDryMass = 0f;
             _cachedTotalMass = 0f;
             _cachedSymBranches = 1;
@@ -1325,7 +1608,148 @@ namespace BestPartIsNoPart
 
         #endregion
 
-        #region Compact IMGUI HUD (Live Stats Banner + Weld Tab + Optimizer Tab)
+        #region Cluster Studio Helpers & 2D Blueprint
+
+        private void RefreshStudioEngineList()
+        {
+            ModuleBPNPEngineCluster prevSelected = GetActiveStudioEngine();
+            _studioEngines.Clear();
+
+            ShipConstruct ship = EditorLogic.fetch != null ? EditorLogic.fetch.ship : null;
+            if (ship == null || ship.Parts == null) return;
+
+            var seenParts = new HashSet<Part>();
+            for (int i = 0; i < ship.Parts.Count; i++)
+            {
+                Part p = ship.Parts[i];
+                if (p == null || seenParts.Contains(p)) continue;
+                var ec = p.FindModuleImplementing<ModuleBPNPEngineCluster>();
+                if (ec == null) continue;
+
+                _studioEngines.Add(ec);
+                seenParts.Add(p);
+                if (p.symmetryCounterparts != null)
+                {
+                    for (int s = 0; s < p.symmetryCounterparts.Count; s++)
+                        if (p.symmetryCounterparts[s] != null) seenParts.Add(p.symmetryCounterparts[s]);
+                }
+            }
+
+            if (prevSelected != null)
+            {
+                int idx = _studioEngines.IndexOf(prevSelected);
+                if (idx >= 0) { _studioEngineIdx = idx; return; }
+            }
+
+            if (_studioEngineIdx >= _studioEngines.Count) _studioEngineIdx = 0;
+        }
+
+        private ModuleBPNPEngineCluster GetActiveStudioEngine()
+        {
+            if (_studioEngines.Count == 0) return null;
+            if (_studioEngineIdx < 0 || _studioEngineIdx >= _studioEngines.Count) _studioEngineIdx = 0;
+            ModuleBPNPEngineCluster ec = _studioEngines[_studioEngineIdx];
+            if (ec == null || ec.part == null) return null;
+            return ec;
+        }
+
+        private void HighlightStudioEngine()
+        {
+            foreach (Part p in _highlightedParts)
+                if (p != null) p.SetHighlightDefault();
+            _highlightedParts.Clear();
+
+            if (_activeTab != HudTab.Cluster) return;
+            ModuleBPNPEngineCluster ec = GetActiveStudioEngine();
+            if (ec == null || ec.part == null) return;
+
+            HighlightSingle(ec.part, ColorAnchor);
+            if (ec.part.symmetryCounterparts != null)
+            {
+                for (int i = 0; i < ec.part.symmetryCounterparts.Count; i++)
+                    HighlightSingle(ec.part.symmetryCounterparts[i], ColorAnchor);
+            }
+        }
+
+        private float GetCachedParentDiameterForStudio(ModuleBPNPEngineCluster ec)
+        {
+            if (ec == null || ec.part == null || ec.part.parent == null) return -1f;
+            if (_studioCachedEnginePart != ec.part || _studioCachedParentPart != ec.part.parent)
+            {
+                _studioCachedEnginePart = ec.part;
+                _studioCachedParentPart = ec.part.parent;
+                _studioCachedParentDiam = ClusterGeometryBuilder.MeasureAttachmentPlaneDiameter(ec.part.parent, ec.part);
+            }
+            return _studioCachedParentDiam;
+        }
+
+        private void EnsureWhiteTexture()
+        {
+            if (_whiteTex != null) return;
+            _whiteTex = new Texture2D(1, 1, TextureFormat.ARGB32, false);
+            _whiteTex.SetPixel(0, 0, Color.white);
+            _whiteTex.Apply(false, false);
+        }
+
+        private void DrawLine2D(Vector2 a, Vector2 b, Color col, float width)
+        {
+            EnsureWhiteTexture();
+            Vector2 d = b - a;
+            float len = d.magnitude;
+            if (len < 0.5f) return;
+            float angle = Mathf.Atan2(d.y, d.x) * Mathf.Rad2Deg;
+            Matrix4x4 prevMat = GUI.matrix;
+            Color prevCol = GUI.color;
+            GUI.color = col;
+            GUIUtility.RotateAroundPivot(angle, a);
+            GUI.DrawTexture(new Rect(a.x, a.y - width * 0.5f, len, width), _whiteTex);
+            GUI.matrix = prevMat;
+            GUI.color = prevCol;
+        }
+
+        private void DrawCircleOutline2D(Vector2 center, float radius, int segments, Color col, float width)
+        {
+            if (radius < 1.5f) return;
+            float step = Mathf.PI * 2f / segments;
+            Vector2 prev = new Vector2(center.x + radius, center.y);
+            for (int i = 1; i <= segments; i++)
+            {
+                float ang = i * step;
+                Vector2 next = new Vector2(center.x + Mathf.Cos(ang) * radius, center.y + Mathf.Sin(ang) * radius);
+                DrawLine2D(prev, next, col, width);
+                prev = next;
+            }
+        }
+
+        private static bool MatchesPresetCategory(ClusterLayoutPreset p, PresetCategory cat)
+        {
+            if (p == null) return false;
+            string id = p.Id;
+            switch (cat)
+            {
+                case PresetCategory.Basic:
+                    return id == "Single" || id == "Twin" || id == "Triple" || id == "Quad" || id == "Shuttle_1_2";
+                case PresetCategory.Inline:
+                    return id.StartsWith("Inline_", StringComparison.Ordinal) && id.IndexOf('x') < 0;
+                case PresetCategory.Grid:
+                    return (id.StartsWith("Inline_", StringComparison.Ordinal) && id.IndexOf('x') >= 0) ||
+                           id.StartsWith("Grid_", StringComparison.Ordinal);
+                case PresetCategory.Ring:
+                    return id == "Five_1_4" || id == "Six_Ring" || id == "Seven_1_6" || id == "Eight_Ring" ||
+                           id == "Nine_1_8" || id == "Nine_1_2_6" || id == "Ten_3_7" || id == "Twelve_3_9" || id == "Thirteen_1_4_8";
+                case PresetCategory.Heavy:
+                    return !MatchesPresetCategory(p, PresetCategory.Basic) &&
+                           !MatchesPresetCategory(p, PresetCategory.Inline) &&
+                           !MatchesPresetCategory(p, PresetCategory.Grid) &&
+                           !MatchesPresetCategory(p, PresetCategory.Ring);
+                default:
+                    return false;
+            }
+        }
+
+        #endregion
+
+        #region Compact IMGUI HUD (Live Stats Banner + Weld / Optimizer / Cluster Studio)
 
         private void OnGUI()
         {
@@ -1333,7 +1757,7 @@ namespace BestPartIsNoPart
 
             EnsureStyles();
             GUI.skin = HighLogic.Skin;
-            _windowRect = GUILayout.Window(WindowId, _windowRect, DrawWindow, "BestPartIsNoPart — Weld & Optimizer", GUILayout.Width(336f));
+            _windowRect = GUILayout.Window(WindowId, _windowRect, DrawWindow, "BestPartIsNoPart — Studio & Optimizer", GUILayout.Width(366f));
 
             _windowRect.x = Mathf.Clamp(_windowRect.x, 0f, Mathf.Max(0f, Screen.width - _windowRect.width));
             _windowRect.y = Mathf.Clamp(_windowRect.y, 0f, Mathf.Max(0f, Screen.height - _windowRect.height));
@@ -1362,6 +1786,12 @@ namespace BestPartIsNoPart
             {
                 wordWrap = true,
                 normal = { textColor = new Color(1f, 0.78f, 0.35f) }
+            };
+            _statusErrStyle = new GUIStyle(HighLogic.Skin.label)
+            {
+                wordWrap = true,
+                fontStyle = FontStyle.Bold,
+                normal = { textColor = new Color(1f, 0.35f, 0.35f) }
             };
             _smallLabelStyle = new GUIStyle(HighLogic.Skin.label)
             {
@@ -1398,7 +1828,7 @@ namespace BestPartIsNoPart
 
             GUILayout.Space(4f);
 
-            // --- Tab Bar + Close ---
+            // --- 3-Tab Bar + Close ---
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Part Weld", _activeTab == HudTab.Weld ? _tabActiveStyle : GUI.skin.button))
             {
@@ -1409,7 +1839,7 @@ namespace BestPartIsNoPart
                     RefreshAllHighlights();
                 }
             }
-            int optBadge = _optMergeSaveableParts + _optStruts.Count;
+            int optBadge = _optMergeSaveableParts + (_optIncludeStruts ? _optStruts.Count : 0) + (_optIncludeWelds ? _autoCompactWeldSaved : 0);
             string optTitle = optBadge > 0 ? $"Optimizer (-{optBadge})" : "Optimizer";
             if (GUILayout.Button(optTitle, _activeTab == HudTab.Optimizer ? _tabActiveStyle : GUI.skin.button))
             {
@@ -1421,7 +1851,19 @@ namespace BestPartIsNoPart
                     ApplyOptimizerHighlights();
                 }
             }
-            if (GUILayout.Button("X", GUILayout.Width(28f)))
+            string clTitle = _studioEngines.Count > 0 ? $"Cluster ({_studioEngines.Count})" : "Cluster";
+            if (GUILayout.Button(clTitle, _activeTab == HudTab.Cluster ? _tabActiveStyle : GUI.skin.button))
+            {
+                if (_activeTab != HudTab.Cluster)
+                {
+                    _activeTab = HudTab.Cluster;
+                    SetHoveredPart(null);
+                    _optHighlightMode = OptimizerHighlightKind.None;
+                    RefreshStudioEngineList();
+                    HighlightStudioEngine();
+                }
+            }
+            if (GUILayout.Button("X", GUILayout.Width(26f)))
             {
                 CloseTool();
                 GUILayout.EndHorizontal();
@@ -1434,8 +1876,10 @@ namespace BestPartIsNoPart
 
             if (_activeTab == HudTab.Weld)
                 DrawWeldTab();
-            else
+            else if (_activeTab == HudTab.Optimizer)
                 DrawOptimizerTab();
+            else
+                DrawClusterStudioTab();
 
             GUILayout.EndVertical();
             GUI.DragWindow(new Rect(0f, 0f, 10000f, 24f));
@@ -1459,7 +1903,7 @@ namespace BestPartIsNoPart
             GUILayout.Label($"Selected: {_selectedList.Count} part{(_selectedList.Count == 1 ? "" : "s")}", _headerStyle);
             if (_anchorPart != null && _anchorPart.partInfo != null)
             {
-                string anchorTag = _anchorIsCrewed ? " [Crewed Anchor-Only]" : string.Empty;
+                string anchorTag = _anchorIsSpecial ? $" [{_anchorKindTag}]" : string.Empty;
                 GUILayout.Label($"Anchor (Cyan): {_anchorPart.partInfo.title}{anchorTag}", _smallLabelStyle);
                 GUILayout.Label($"Mass: {_cachedDryMass:F2} t dry / {_cachedTotalMass:F2} t wet", _smallLabelStyle);
             }
@@ -1470,8 +1914,8 @@ namespace BestPartIsNoPart
             {
                 if (_hoverEligible)
                 {
-                    string hint = _hoverIsCrewedAnchor
-                        ? "(Crewed Anchor-Only — click to select)"
+                    string hint = _hoverIsSpecialAnchor
+                        ? $"({_hoverAnchorKind} Anchor-Only — click to select)"
                         : "(Click to toggle)";
                     GUILayout.Label($"Hover: {_hoveredPart.partInfo.title} {hint}", _statusOkStyle);
                 }
@@ -1516,25 +1960,25 @@ namespace BestPartIsNoPart
             }
 
             GUILayout.Space(4f);
-            GUILayout.Label("Alt+W: Toggle | Cyan=Anchor, Green=Selected\nAbsorbable: Tanks, Structural, Batteries | Crewed: Anchor-Only", _smallLabelStyle);
+            GUILayout.Label("Alt+W: Toggle | Cyan=Anchor, Green=Selected\nAbsorbable: Tanks, Structural, Batteries, RW, RTGs | Crewed & Probe: Anchor-Only", _smallLabelStyle);
         }
 
         private void DrawOptimizerTab()
         {
-            GUILayout.Label("1-Click Craft Audit (Full Ctrl+Z Undo)", _headerStyle);
+            GUILayout.Label("Stage-Aware Auto-Compact & Craft Audit (Ctrl+Z Undo)", _headerStyle);
             GUILayout.Space(2f);
 
             // 1. Mergeable Leaf Groups
             GUILayout.BeginHorizontal();
             GUILayout.Label(
                 _optMergeSaveableParts > 0
-                    ? $"Leaf Merge: {_optMergeGroupCount} group{(_optMergeGroupCount == 1 ? "" : "s")} (-{_optMergeSaveableParts} parts)"
-                    : "Leaf Merge: All safe groups merged",
+                    ? $"Leaf Merge: {_optMergeGroupCount} grp (-{_optMergeSaveableParts})"
+                    : "Leaf Merge: All merged",
                 _optMergeSaveableParts > 0 ? _statusOkStyle : _smallLabelStyle);
             GUI.enabled = _optMergeSaveableParts > 0;
             if (GUILayout.Button(_optHighlightMode == OptimizerHighlightKind.Mergeable ? "Hide" : "Show", GUILayout.Width(48f)))
                 ToggleOptimizerHighlight(OptimizerHighlightKind.Mergeable);
-            if (GUILayout.Button("Merge", GUILayout.Width(56f)))
+            if (GUILayout.Button("Merge", GUILayout.Width(58f)))
             {
                 ShipConstruct ship = EditorLogic.fetch != null ? EditorLogic.fetch.ship : null;
                 int saved = RunMergeAllSafeLeafGroups(ship, createUndoBackup: true);
@@ -1552,13 +1996,13 @@ namespace BestPartIsNoPart
             GUILayout.BeginHorizontal();
             GUILayout.Label(
                 _optStruts.Count > 0
-                    ? $"Struts: {_optStruts.Count} strut{(_optStruts.Count == 1 ? "" : "s")} -> Autostrut (-{_optStruts.Count})"
+                    ? $"Struts: {_optStruts.Count} -> Autostrut (-{_optStruts.Count})"
                     : "Struts: None detected",
                 _optStruts.Count > 0 ? _statusWarnStyle : _smallLabelStyle);
             GUI.enabled = _optStruts.Count > 0;
             if (GUILayout.Button(_optHighlightMode == OptimizerHighlightKind.Struts ? "Hide" : "Show", GUILayout.Width(48f)))
                 ToggleOptimizerHighlight(OptimizerHighlightKind.Struts);
-            if (GUILayout.Button("Convert", GUILayout.Width(56f)))
+            if (GUILayout.Button("Convert", GUILayout.Width(58f)))
             {
                 ShipConstruct ship = EditorLogic.fetch != null ? EditorLogic.fetch.ship : null;
                 int saved = RunConvertStrutsToAutostrut(ship, createUndoBackup: true);
@@ -1572,14 +2016,14 @@ namespace BestPartIsNoPart
             GUI.enabled = true;
             GUILayout.EndHorizontal();
 
-            // 3. Weldable Chains (selects & previews in Weld tab)
+            // 3. Stage-Safe Weld Islands
             GUILayout.BeginHorizontal();
             int largestSave = _optWeldChains.Count > 0 ? (_optWeldChains[0].Count - 1) : 0;
             GUILayout.Label(
-                _optWeldChains.Count > 0
-                    ? $"Weld Chains: {_optWeldChains.Count} chain{(_optWeldChains.Count == 1 ? "" : "s")} (up to -{_optWeldPotentialSaved} parts)"
-                    : "Weld Chains: No 3+ part chains found",
-                _optWeldChains.Count > 0 ? _statusOkStyle : _smallLabelStyle);
+                _autoCompactIslands.Count > 0
+                    ? $"Weld Islands: {_autoCompactIslands.Count} (-{_autoCompactWeldSaved} parts)"
+                    : "Weld Islands: None remaining",
+                _autoCompactIslands.Count > 0 ? _statusOkStyle : _smallLabelStyle);
             GUI.enabled = _optWeldChains.Count > 0;
             if (GUILayout.Button($"Pick (-{largestSave})", GUILayout.Width(76f)))
                 SelectLargestWeldChain();
@@ -1591,7 +2035,7 @@ namespace BestPartIsNoPart
             {
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(
-                    $"RCS Sym: {_optRcsGroupCount} group{(_optRcsGroupCount == 1 ? "" : "s")} (-{_optRcsPotentialSaved} via RCS Array/Merge)",
+                    $"RCS Sym: {_optRcsGroupCount} grp (-{_optRcsPotentialSaved} via RCS Array/Merge)",
                     _smallLabelStyle);
                 if (GUILayout.Button(_optHighlightMode == OptimizerHighlightKind.RcsSymmetry ? "Hide" : "Show", GUILayout.Width(48f)))
                     ToggleOptimizerHighlight(OptimizerHighlightKind.RcsSymmetry);
@@ -1600,20 +2044,382 @@ namespace BestPartIsNoPart
 
             GUILayout.Space(6f);
 
-            // Master 1-Click Button
-            _optIncludeStruts = GUILayout.Toggle(_optIncludeStruts, " Include Struts -> Rigid Autostrut in Optimize All");
+            // Auto-Compact Options
+            bool newWeldOpt = GUILayout.Toggle(_optIncludeWelds, " Include Stage-Safe Weld Islands (Crewed/Probe Anchors)");
+            bool newStrutOpt = GUILayout.Toggle(_optIncludeStruts, " Include Struts -> Rigid Autostrut");
+            if (newWeldOpt != _optIncludeWelds || newStrutOpt != _optIncludeStruts)
+            {
+                _optIncludeWelds = newWeldOpt;
+                _optIncludeStruts = newStrutOpt;
+                if (_optHighlightMode == OptimizerHighlightKind.AutoCompactPreview)
+                    ApplyOptimizerHighlights();
+            }
 
-            int allSafeSaved = _optMergeSaveableParts + (_optIncludeStruts ? _optStruts.Count : 0);
-            GUI.enabled = allSafeSaved > 0;
-            string masterLabel = allSafeSaved > 0
-                ? $"Optimize All Safe (-{allSafeSaved} part{(allSafeSaved == 1 ? "" : "s")})"
-                : "Craft Already Optimized!";
-            if (GUILayout.Button(masterLabel, GUILayout.Height(28f)))
-                RunOptimizeAllSafe();
+            int totalPlanSaved = _optMergeSaveableParts +
+                (_optIncludeStruts ? _optStruts.Count : 0) +
+                (_optIncludeWelds ? _autoCompactWeldSaved : 0);
+
+            if (totalPlanSaved > 0 && _statCurrentParts > 0)
+            {
+                int afterEst = Mathf.Max(1, _statCurrentParts - totalPlanSaved);
+                float pct = 100f * totalPlanSaved / _statCurrentParts;
+                GUILayout.Label($"Plan: {_statCurrentParts} -> ~{afterEst} parts (-{totalPlanSaved}, -{pct:F0}%)", _statusOkStyle);
+            }
+
+            GUILayout.BeginHorizontal();
+            GUI.enabled = totalPlanSaved > 0;
+            bool previewing = _optHighlightMode == OptimizerHighlightKind.AutoCompactPreview;
+            if (GUILayout.Button(previewing ? "Hide Preview" : "Preview 3D", GUILayout.Width(96f), GUILayout.Height(28f)))
+                ToggleOptimizerHighlight(OptimizerHighlightKind.AutoCompactPreview);
+
+            string applyLabel = totalPlanSaved > 0
+                ? $"Auto-Compact Ship (-{totalPlanSaved})"
+                : "Craft Already Compact!";
+            if (GUILayout.Button(applyLabel, GUILayout.Height(28f)))
+                RunAutoCompactEntireShip();
             GUI.enabled = true;
+            GUILayout.EndHorizontal();
+
+            if (_statWeldedAssemblyCount > 0)
+            {
+                GUILayout.Space(4f);
+                if (GUILayout.Button($"Unweld All Assemblies ({_statWeldedAssemblyCount} welded -> Editable)"))
+                    RunUnweldAllAssemblies();
+            }
 
             GUILayout.Space(4f);
-            GUILayout.Label("Tip: 'Pick' previews the largest weld chain (incl. Crewed Hab Anchors) before welding.", _smallLabelStyle);
+            GUILayout.Label("Never crosses decouplers, docking ports, fairings, wings, wheels, or robotics.", _smallLabelStyle);
+        }
+
+        private void DrawClusterStudioTab()
+        {
+            if (_studioEngines.Count == 0)
+            {
+                GUILayout.Label("No clustered-capable stack engines found on this craft.", _statusWarnStyle);
+                GUILayout.Label("Attach any liquid, cryo, nuclear, or ion stack engine to design its cluster here.", _smallLabelStyle);
+                return;
+            }
+
+            ModuleBPNPEngineCluster ec = GetActiveStudioEngine();
+            if (ec == null || ec.part == null)
+            {
+                RefreshStudioEngineList();
+                return;
+            }
+
+            // Engine Selector Bar
+            GUILayout.BeginHorizontal();
+            GUI.enabled = _studioEngines.Count > 1;
+            if (GUILayout.Button("<", GUILayout.Width(24f)))
+            {
+                _studioEngineIdx = (_studioEngineIdx - 1 + _studioEngines.Count) % _studioEngines.Count;
+                HighlightStudioEngine();
+                ec = GetActiveStudioEngine();
+            }
+            GUI.enabled = true;
+
+            int symMult = (ec.part.symmetryCounterparts != null ? ec.part.symmetryCounterparts.Count : 0) + 1;
+            string engTitle = ec.part.partInfo != null ? ec.part.partInfo.title : ec.part.name;
+            if (engTitle.Length > 24) engTitle = engTitle.Substring(0, 22) + "..";
+            string symTag = symMult > 1 ? $" [x{symMult}]" : string.Empty;
+            GUILayout.Label($"{engTitle}{symTag} ({ec.TotalEngineCount}x)", _headerStyle);
+
+            GUI.enabled = _studioEngines.Count > 1;
+            if (GUILayout.Button(">", GUILayout.Width(24f)))
+            {
+                _studioEngineIdx = (_studioEngineIdx + 1) % _studioEngines.Count;
+                HighlightStudioEngine();
+                ec = GetActiveStudioEngine();
+            }
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+
+            if (ec == null) return;
+
+            // --- 2D Top-Down Blueprint + Auto-Fit Row ---
+            GUILayout.BeginHorizontal();
+            Rect bpRect = GUILayoutUtility.GetRect(128f, 128f, GUILayout.Width(128f), GUILayout.Height(128f));
+            bool hasOverlap = DrawClusterBlueprint2D(bpRect, ec, out float spanMeters, out float parentDiam);
+
+            GUILayout.BeginVertical();
+            GUILayout.Label($"Total: {ec.TotalEngineCount}x", _headerStyle);
+            GUILayout.Label($"Span: {spanMeters:F2} m", _smallLabelStyle);
+            GUILayout.Label(parentDiam > 0f ? $"Parent: {parentDiam:F2} m" : "Parent: (none)", _smallLabelStyle);
+            if (hasOverlap)
+                GUILayout.Label("NOZZLE OVERLAP!", _statusErrStyle);
+            else if (parentDiam > 0f && spanMeters > parentDiam * 1.02f)
+                GUILayout.Label("Wider than parent", _statusWarnStyle);
+            else if (ec.TotalEngineCount > 1)
+                GUILayout.Label("Clearance OK", _statusOkStyle);
+
+            GUILayout.Space(4f);
+            GUI.enabled = ec.TotalEngineCount > 1 && ec.part.parent != null;
+            if (GUILayout.Button("Auto-Fit Parent", GUILayout.Height(24f)))
+            {
+                if (ec.AutoFitToParentTank(out string msg) && !string.IsNullOrEmpty(msg))
+                    ScreenMessages.PostScreenMessage(msg, 3f, ScreenMessageStyle.UPPER_CENTER);
+            }
+            GUI.enabled = true;
+
+            if (ec.TotalEngineCount > 1)
+            {
+                bool newRad = GUILayout.Toggle(ec.radialYaw, ec.radialYaw ? "Orient: Radial" : "Orient: Uniform", GUI.skin.button);
+                if (newRad != ec.radialYaw)
+                {
+                    ec.radialYaw = newRad;
+                    ec.StudioSyncOffsetsToSymmetryAndReposition();
+                }
+            }
+            GUILayout.EndVertical();
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+
+            // --- Category Selector Pills ---
+            GUILayout.BeginHorizontal();
+            DrawCategoryPill("Basic", PresetCategory.Basic);
+            DrawCategoryPill("Inline", PresetCategory.Inline);
+            DrawCategoryPill("Grid", PresetCategory.Grid);
+            DrawCategoryPill("Ring", PresetCategory.Ring);
+            DrawCategoryPill("Heavy", PresetCategory.Heavy);
+            DrawCategoryPill("Custom", PresetCategory.Custom);
+            GUILayout.EndHorizontal();
+
+            // --- Preset Grid or Custom Ring Steppers ---
+            if (_studioCategory == PresetCategory.Custom)
+            {
+                int c = Mathf.RoundToInt(ec.centerRingCount);
+                int inn = Mathf.RoundToInt(ec.innerRingCount);
+                int o = Mathf.RoundToInt(ec.outerRingCount);
+                bool changed = false;
+                changed |= DrawStepperRow("Center Ring (0-6)", ref c, 0, ClusterLayoutCatalog.MaxCustomCenter);
+                changed |= DrawStepperRow("Inner Ring (0-16)", ref inn, 0, ClusterLayoutCatalog.MaxCustomInner);
+                changed |= DrawStepperRow("Outer Ring (0-28)", ref o, 0, ClusterLayoutCatalog.MaxCustomOuter);
+                if (changed)
+                    ec.StudioApplyCustomCounts(c, inn, o);
+            }
+            else
+            {
+                ClusterLayoutPreset[] presets = ClusterLayoutCatalog.Presets;
+                int col = 0;
+                GUILayout.BeginHorizontal();
+                for (int i = 0; i < presets.Length; i++)
+                {
+                    ClusterLayoutPreset pr = presets[i];
+                    if (!MatchesPresetCategory(pr, _studioCategory)) continue;
+
+                    bool active = !ec.customRingMode && string.Equals(ec.layoutPresetId, pr.Id, StringComparison.OrdinalIgnoreCase);
+                    string shortName = pr.DisplayName.Length > 18 ? pr.DisplayName.Substring(0, 17) : pr.DisplayName;
+                    if (GUILayout.Button(shortName, active ? _tabActiveStyle : GUI.skin.button, GUILayout.Width(112f)))
+                        ec.StudioApplyPreset(pr.Id);
+
+                    col++;
+                    if (col % 3 == 0)
+                    {
+                        GUILayout.EndHorizontal();
+                        GUILayout.BeginHorizontal();
+                    }
+                }
+                GUILayout.EndHorizontal();
+            }
+
+            // --- Per-Ring Offset Controls ---
+            if (ec.TotalEngineCount > 1)
+            {
+                GUILayout.Space(4f);
+                int popGroups = (ec.GroupCenterCount > 0 ? 1 : 0) + (ec.GroupInnerCount > 0 ? 1 : 0) + (ec.GroupOuterCount > 0 ? 1 : 0);
+                if (popGroups < 2)
+                {
+                    _studioRingScope = "All";
+                }
+                else
+                {
+                    if ((_studioRingScope == "Center" && ec.GroupCenterCount == 0) ||
+                        (_studioRingScope == "Inner" && ec.GroupInnerCount == 0) ||
+                        (_studioRingScope == "Outer" && ec.GroupOuterCount == 0))
+                        _studioRingScope = "All";
+
+                    GUILayout.BeginHorizontal();
+                    DrawRingScopePill("All", "All");
+                    if (ec.GroupCenterCount > 0) DrawRingScopePill($"C ({ec.GroupCenterCount})", "Center");
+                    if (ec.GroupInnerCount > 0) DrawRingScopePill($"I ({ec.GroupInnerCount})", "Inner");
+                    if (ec.GroupOuterCount > 0) DrawRingScopePill($"O ({ec.GroupOuterCount})", "Outer");
+                    if (GUILayout.Button("Reset", GUILayout.Width(48f)))
+                        ec.ResetRingOffsetsEvent();
+                    GUILayout.EndHorizontal();
+                }
+
+                bool offsetChanged = false;
+                if (_studioRingScope == "All")
+                {
+                    offsetChanged |= DrawStudioSlider("Spacing", ref ec.spacingMult, 0.65f, 2.50f, "F2", "x");
+                    offsetChanged |= DrawStudioSlider("Cluster Rot", ref ec.rotationDeg, -180f, 180f, "F0", "°");
+                    offsetChanged |= DrawStudioSlider("Vert Offset", ref ec.verticalOffset, -1.50f, 1.50f, "F2", "m");
+                    offsetChanged |= DrawStudioSlider("Nozzle Spin", ref ec.engineSpinDeg, -180f, 180f, "F0", "°");
+                }
+                else if (_studioRingScope == "Center")
+                {
+                    if (ec.CenterHasRadialSpan)
+                    {
+                        offsetChanged |= DrawStudioSlider("Center Rad", ref ec.centerRadiusMult, 0.40f, 2.50f, "F2", "x");
+                        offsetChanged |= DrawStudioSlider("Center Rot", ref ec.centerRotationDeg, -180f, 180f, "F0", "°");
+                    }
+                    offsetChanged |= DrawStudioSlider("Center Vert", ref ec.centerVerticalOffset, -1.50f, 1.50f, "F2", "m");
+                    offsetChanged |= DrawStudioSlider("Center Spin", ref ec.centerNozzleSpinDeg, -180f, 180f, "F0", "°");
+                }
+                else if (_studioRingScope == "Inner")
+                {
+                    offsetChanged |= DrawStudioSlider("Inner Rad", ref ec.innerRadiusMult, 0.40f, 2.50f, "F2", "x");
+                    offsetChanged |= DrawStudioSlider("Inner Rot", ref ec.innerRotationDeg, -180f, 180f, "F0", "°");
+                    offsetChanged |= DrawStudioSlider("Inner Vert", ref ec.innerVerticalOffset, -1.50f, 1.50f, "F2", "m");
+                    offsetChanged |= DrawStudioSlider("Inner Spin", ref ec.innerNozzleSpinDeg, -180f, 180f, "F0", "°");
+                }
+                else if (_studioRingScope == "Outer")
+                {
+                    offsetChanged |= DrawStudioSlider("Outer Rad", ref ec.outerRadiusMult, 0.40f, 2.50f, "F2", "x");
+                    offsetChanged |= DrawStudioSlider("Outer Rot", ref ec.outerRotationDeg, -180f, 180f, "F0", "°");
+                    offsetChanged |= DrawStudioSlider("Outer Vert", ref ec.outerVerticalOffset, -1.50f, 1.50f, "F2", "m");
+                    offsetChanged |= DrawStudioSlider("Outer Spin", ref ec.outerNozzleSpinDeg, -180f, 180f, "F0", "°");
+                }
+
+                if (offsetChanged)
+                    ec.StudioSyncOffsetsToSymmetryAndReposition();
+            }
+        }
+
+        private void DrawCategoryPill(string label, PresetCategory cat)
+        {
+            if (GUILayout.Button(label, _studioCategory == cat ? _tabActiveStyle : GUI.skin.button))
+                _studioCategory = cat;
+        }
+
+        private void DrawRingScopePill(string label, string scope)
+        {
+            if (GUILayout.Button(label, _studioRingScope == scope ? _tabActiveStyle : GUI.skin.button))
+                _studioRingScope = scope;
+        }
+
+        private static bool DrawStepperRow(string label, ref int val, int min, int max)
+        {
+            int orig = val;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label($"{label}: {val}");
+            if (GUILayout.Button("-", GUILayout.Width(30f)) && val > min) val--;
+            if (GUILayout.Button("+", GUILayout.Width(30f)) && val < max) val++;
+            GUILayout.EndHorizontal();
+            return val != orig;
+        }
+
+        private bool DrawStudioSlider(string label, ref float val, float min, float max, string fmt, string unit)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, _smallLabelStyle, GUILayout.Width(74f));
+            float next = GUILayout.HorizontalSlider(val, min, max);
+            GUILayout.Label(next.ToString(fmt) + unit, _smallLabelStyle, GUILayout.Width(48f));
+            GUILayout.EndHorizontal();
+            if (Mathf.Abs(next - val) > 0.001f)
+            {
+                val = next;
+                return true;
+            }
+            return false;
+        }
+
+        private bool DrawClusterBlueprint2D(Rect rect, ModuleBPNPEngineCluster ec, out float spanMeters, out float parentWorldDiam)
+        {
+            EnsureWhiteTexture();
+            GUI.Box(rect, string.Empty, _bannerStyle);
+
+            float autoDiam = ec.AutoDiameter;
+            Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(ec.part) ?? ec.part.transform;
+            Vector3 lossy = modelRoot.lossyScale;
+            float engScale = Mathf.Max(Mathf.Abs(lossy.x), Mathf.Abs(lossy.z));
+            if (engScale < 0.01f) engScale = 1f;
+            float worldBellDiam = autoDiam * engScale;
+            float bellR = worldBellDiam * 0.5f;
+
+            parentWorldDiam = GetCachedParentDiameterForStudio(ec);
+
+            Vector2[] xz = ec.SlotLocalXZ;
+            ClusterSlot[] slots = ec.LayoutSlots;
+            int count = (xz != null && slots != null) ? Mathf.Min(xz.Length, slots.Length) : 0;
+
+            float maxWorldR = bellR;
+            for (int i = 0; i < count; i++)
+            {
+                float d = xz[i].magnitude * engScale + bellR;
+                if (d > maxWorldR) maxWorldR = d;
+            }
+            spanMeters = maxWorldR * 2f;
+
+            float viewRadius = Mathf.Max(maxWorldR, parentWorldDiam > 0f ? parentWorldDiam * 0.5f : 0f) * 1.12f;
+            if (viewRadius < 0.25f) viewRadius = 0.25f;
+
+            Vector2 center = rect.center;
+            float pxPerMeter = (Mathf.Min(rect.width, rect.height) * 0.46f) / viewRadius;
+
+            // Crosshair
+            Color gridCol = new Color(1f, 1f, 1f, 0.14f);
+            DrawLine2D(new Vector2(rect.x + 4f, center.y), new Vector2(rect.xMax - 4f, center.y), gridCol, 1f);
+            DrawLine2D(new Vector2(center.x, rect.y + 4f), new Vector2(center.x, rect.yMax - 4f), gridCol, 1f);
+
+            // Parent tank rim outline
+            if (parentWorldDiam > 0f)
+                DrawCircleOutline2D(center, (parentWorldDiam * 0.5f) * pxPerMeter, 28, new Color(0.85f, 0.90f, 1f, 0.45f), 1.5f);
+
+            // Detect overlaps between any 2 nozzles (dist < 0.97 * bellDiam)
+            bool anyOverlap = false;
+            float minDistSq = (worldBellDiam * 0.97f) * (worldBellDiam * 0.97f);
+            float drawR = Mathf.Max(3f, bellR * pxPerMeter);
+
+            for (int i = 0; i < count; i++)
+            {
+                Vector2 pi = xz[i] * engScale;
+                bool overlapping = false;
+                for (int j = 0; j < count; j++)
+                {
+                    if (i == j) continue;
+                    Vector2 pj = xz[j] * engScale;
+                    if ((pi - pj).sqrMagnitude < minDistSq)
+                    {
+                        overlapping = true;
+                        anyOverlap = true;
+                        break;
+                    }
+                }
+
+                Color col;
+                if (overlapping)
+                {
+                    col = ColorHoverInvalid;
+                }
+                else
+                {
+                    switch (slots[i].Group)
+                    {
+                        case EngineRingGroup.Center: col = ColorAnchor; break;
+                        case EngineRingGroup.Inner: col = ColorSelected; break;
+                        default: col = ColorOptHighlight; break;
+                    }
+                }
+
+                Vector2 sc = new Vector2(center.x + pi.x * pxPerMeter, center.y - pi.y * pxPerMeter);
+                DrawCircleOutline2D(sc, drawR, count > 20 ? 10 : 14, col, 1.6f);
+
+                // Orientation tick showing live Nozzle Spin + Radial/Uniform heading!
+                float ringRot = slots[i].Group == EngineRingGroup.Center ? ec.centerRotationDeg
+                    : (slots[i].Group == EngineRingGroup.Inner ? ec.innerRotationDeg : ec.outerRotationDeg);
+                float ringSpin = slots[i].Group == EngineRingGroup.Center ? ec.centerNozzleSpinDeg
+                    : (slots[i].Group == EngineRingGroup.Inner ? ec.innerNozzleSpinDeg : ec.outerNozzleSpinDeg);
+                float yaw = ec.radialYaw
+                    ? (slots[i].BaseRotationDeg + (ec.rotationDeg + ringRot) * slots[i].RotationDir + ec.engineSpinDeg + ringSpin)
+                    : (ec.rotationDeg + ec.engineSpinDeg + ringSpin);
+                float rad = yaw * Mathf.Deg2Rad;
+                Vector2 tip = new Vector2(sc.x + Mathf.Sin(rad) * drawR * 0.9f, sc.y - Mathf.Cos(rad) * drawR * 0.9f);
+                DrawLine2D(sc, tip, col, 1.4f);
+            }
+
+            return anyOverlap;
         }
 
         private static Texture2D CreateProceduralToolbarIcon()

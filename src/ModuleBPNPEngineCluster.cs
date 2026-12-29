@@ -172,6 +172,11 @@ namespace BestPartIsNoPart
         [UI_Toggle(disabledText = "Off", enabledText = "On", scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
         public bool optimizeColliders = true;
 
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Bake Static Meshes (Flight)",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_Toggle(disabledText = "Off", enabledText = "On", scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
+        public bool bakeStaticMeshes = true;
+
         // --- Independent Ring Group Control (Editor dV/TWR preview + Flight + Action Groups) ---
 
         [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Center Group",
@@ -274,6 +279,7 @@ namespace BestPartIsNoPart
         private bool _yawCoveredByDiff;
         private Vector3 _cachedPosTorque;
         private Vector3 _cachedNegTorque;
+        private BPNPStaticMeshBaker.BakeHandle _bakeHandle;
 
         public int TotalEngineCount => _layoutSlots != null ? _layoutSlots.Length : 1;
         public int ActiveEngineCount => _activeEngineCount;
@@ -282,10 +288,24 @@ namespace BestPartIsNoPart
         public bool[] SlotActive => _slotActive;
         internal bool PitchCoveredByDiffThrust => _pitchCoveredByDiff;
         internal bool YawCoveredByDiffThrust => _yawCoveredByDiff;
+        internal int BakedDrawCallsSaved => _bakeHandle != null ? _bakeHandle.SavedDrawCalls : 0;
+        internal float AutoDiameter { get { EnsureAutoDiameterMeasured(); return _autoDiameter; } }
+        internal int GroupCenterCount => _groupCenterCount;
+        internal int GroupInnerCount => _groupInnerCount;
+        internal int GroupOuterCount => _groupOuterCount;
+        internal bool CenterHasRadialSpan => _centerHasRadialSpan;
 
         #endregion
 
         #region KSP Events & Action Groups
+
+        [KSPEvent(guiActive = false, guiActiveEditor = false, guiName = "Auto-Fit to Parent Tank",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        public void AutoFitToParentEvent()
+        {
+            if (AutoFitToParentTank(out string msg) && !string.IsNullOrEmpty(msg))
+                ScreenMessages.PostScreenMessage(msg, 3f, ScreenMessageStyle.UPPER_CENTER);
+        }
 
         [KSPEvent(guiActive = false, guiActiveEditor = false, guiName = "Reset Per-Ring Offsets",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
@@ -548,6 +568,14 @@ namespace BestPartIsNoPart
                     _adapters.BindColorChangers(part, _slotRoots, _layoutSlots, _slotActive);
                     _adapters.BindWaterfallEffects(part, _slotRoots, _slotActive, optimizeLights);
                     _adapters.ApplyStockParticleRingVisibility(_slotRoots, _slotActive);
+
+                    // Partial Flight static mesh baking (bakes non-gimbal/non-emissive hardware into 1-2 draw calls)
+                    if (HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && TotalEngineCount >= 4)
+                    {
+                        TryBakeStaticMeshesInFlight();
+                        UpdateStatusString();
+                    }
+
                     BPNPTransformUtils.RefreshPartHighlighters(part);
                 }
 
@@ -613,6 +641,11 @@ namespace BestPartIsNoPart
 
         private void OnDestroy()
         {
+            if (_bakeHandle != null)
+            {
+                _bakeHandle.RestoreAndDispose(destroyGameObjects: false);
+                _bakeHandle = null;
+            }
             if (part != null)
                 ClusterColorChangerGuard.SetIsolated(part, false);
             _adapters.RestoreSuppressedConstraintModules();
@@ -846,13 +879,23 @@ namespace BestPartIsNoPart
         public void OnAfterTweakScaleChanged()
         {
             if (!_started || !_adapters.BaselinesCaptured) return;
+            bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
+            if (wasBaked) ClearBakedMeshes();
             if (_adapters.EndExternalChangeAndCapture())
                 _adapters.ApplyActiveScaling(_slotActive, TotalEngineCount, _activeEngineCount);
+            if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && TotalEngineCount >= 4)
+            {
+                TryBakeStaticMeshesInFlight();
+                UpdateStatusString();
+                BPNPTransformUtils.RefreshPartHighlighters(part);
+            }
         }
 
         public void OnAfterB9SubtypeChanged()
         {
             if (!_started || !_adapters.BaselinesCaptured) return;
+            bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
+            if (wasBaked) ClearBakedMeshes();
             if (!_adapters.EndExternalChangeAndCapture()) return;
 
             if (TotalEngineCount > 1 && _slotRoots != null && _slotRoots.Length > 1)
@@ -868,6 +911,12 @@ namespace BestPartIsNoPart
             }
 
             _adapters.ApplyActiveScaling(_slotActive, TotalEngineCount, _activeEngineCount);
+            if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && TotalEngineCount >= 4)
+            {
+                TryBakeStaticMeshesInFlight();
+                UpdateStatusString();
+                BPNPTransformUtils.RefreshPartHighlighters(part);
+            }
             if (HighLogic.LoadedSceneIsEditor)
                 ClusterAdapterState.NotifyTweakScaleMassCost(part);
         }
@@ -875,6 +924,8 @@ namespace BestPartIsNoPart
         public void OnAfterPartVariantRefreshed()
         {
             if (!_started || TotalEngineCount <= 1 || _slotRoots == null || _slotRoots.Length <= 1) return;
+            bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
+            if (wasBaked) ClearBakedMeshes();
 
             ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
             Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
@@ -883,6 +934,40 @@ namespace BestPartIsNoPart
             _autoDiameterMeasured = false;
             EnsureAutoDiameterMeasured();
             RepositionSlotsOnly();
+
+            if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && TotalEngineCount >= 4)
+            {
+                TryBakeStaticMeshesInFlight();
+                UpdateStatusString();
+                BPNPTransformUtils.RefreshPartHighlighters(part);
+            }
+        }
+
+        private void TryBakeStaticMeshesInFlight()
+        {
+            if (!HighLogic.LoadedSceneIsFlight || part == null || TotalEngineCount < 4) return;
+            ClearBakedMeshes();
+            Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
+            if (modelRoot == null) return;
+
+            HashSet<Renderer> dynamicExcluded = _adapters.CollectDynamicEngineRenderers(part, _shroudNames, out bool abortBake);
+            if (abortBake) return;
+
+            _bakeHandle = BPNPStaticMeshBaker.BakeWeldedMeshes(
+                part,
+                modelRoot,
+                extraExcludedRenderers: dynamicExcluded,
+                onlyUnderRoots: null,
+                skipColorChangerAutoScan: true);
+        }
+
+        private void ClearBakedMeshes()
+        {
+            if (_bakeHandle != null)
+            {
+                _bakeHandle.RestoreAndDispose(destroyGameObjects: true);
+                _bakeHandle = null;
+            }
         }
 
         public void OnAfterWaterfallInitialized()
@@ -1011,6 +1096,7 @@ namespace BestPartIsNoPart
 
         private void RebuildCluster(StartState state, bool recalculateDragCubes, bool notifyB9, bool refreshPAW)
         {
+            ClearBakedMeshes();
             ResolveLayoutSlotsInMemory();
             Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
             if (modelRoot == null) return;
@@ -1150,9 +1236,112 @@ namespace BestPartIsNoPart
             else
                 breakdown = $"{total}";
 
-            clusterStatusDisplay = _activeEngineCount == total
+            string baseStatus = _activeEngineCount == total
                 ? $"{total}x ({breakdown})"
                 : $"{total}x ({breakdown}) | On: {_activeEngineCount}";
+            clusterStatusDisplay = (HighLogic.LoadedSceneIsFlight && _bakeHandle != null && _bakeHandle.IsBaked)
+                ? $"{baseStatus} | {_bakeHandle.SourceRendererCount}->{_bakeHandle.BakedDrawCallCount} draws"
+                : baseStatus;
+        }
+
+        /// <summary>
+        /// Measures the parent tank/adapter diameter at the attachment plane and adjusts spacingMult
+        /// so the cluster's outer nozzle bells sit neatly inside the parent diameter with 4% clearance.
+        /// </summary>
+        internal bool AutoFitToParentTank(out string message)
+        {
+            message = null;
+            if (part == null || part.parent == null || TotalEngineCount <= 1 || _layoutSlots == null)
+            {
+                message = "[BPNP] Attach a clustered engine to a parent tank first.";
+                return false;
+            }
+
+            EnsureAutoDiameterMeasured();
+            float parentWorldDiam = ClusterGeometryBuilder.MeasureAttachmentPlaneDiameter(part.parent, part);
+            if (parentWorldDiam <= 0.35f)
+            {
+                message = "[BPNP] Could not measure parent tank diameter.";
+                return false;
+            }
+
+            Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part) ?? part.transform;
+            Vector3 lossy = modelRoot.lossyScale;
+            float engineScale = Mathf.Max(Mathf.Abs(lossy.x), Mathf.Abs(lossy.z));
+            if (engineScale < 0.01f) engineScale = 1f;
+
+            float worldBellDiam = _autoDiameter * engineScale;
+            float maxUnitCenterDist = 0f;
+            for (int i = 0; i < _layoutSlots.Length; i++)
+            {
+                ClusterSlot sl = _layoutSlots[i];
+                float rMult;
+                switch (sl.Group)
+                {
+                    case EngineRingGroup.Center: rMult = centerRadiusMult; break;
+                    case EngineRingGroup.Inner: rMult = innerRadiusMult; break;
+                    default: rMult = outerRadiusMult; break;
+                }
+                float d = Mathf.Sqrt(sl.X * sl.X + sl.Z * sl.Z) * _autoDiameter * Mathf.Clamp(rMult, 0.25f, 3.0f) * engineScale;
+                if (d > maxUnitCenterDist) maxUnitCenterDist = d;
+            }
+
+            if (maxUnitCenterDist < 0.01f) return false;
+
+            float targetOuterRadius = 0.5f * parentWorldDiam * 0.96f;
+            float availCenterRadius = targetOuterRadius - 0.5f * worldBellDiam;
+            float rawMult = availCenterRadius / maxUnitCenterDist;
+            float clamped = Mathf.Clamp(Mathf.Round(rawMult * 50f) / 50f, 0.65f, 2.50f);
+
+            ApplyToSelfAndSymmetry(m =>
+            {
+                m.spacingMult = clamped;
+                m.RepositionSlotsOnly();
+                if (m.diffThrustEnabled)
+                    m.EvaluateEditorAxisCoverageAndGimbal();
+            });
+            NotifyShipOrVesselChanged();
+
+            float finalSpan = (maxUnitCenterDist * clamped + 0.5f * worldBellDiam) * 2f;
+            message = $"[BPNP] Auto-Fit: spacing {clamped:F2}x (Span {finalSpan:F2} m / Parent {parentWorldDiam:F2} m)";
+            return true;
+        }
+
+        internal void StudioApplyPreset(string presetId)
+        {
+            ApplyToSelfAndSymmetry(m =>
+            {
+                m.customRingMode = false;
+                m.layoutPresetId = presetId;
+                m.centerRingActive = true;
+                m.innerRingActive = true;
+                m.outerRingActive = true;
+                m.RebuildCluster(StartState.Editor, recalculateDragCubes: true, notifyB9: true, refreshPAW: true);
+            });
+            NotifyShipOrVesselChanged();
+        }
+
+        internal void StudioApplyCustomCounts(int c, int i, int o)
+        {
+            c = Mathf.Clamp(c, 0, ClusterLayoutCatalog.MaxCustomCenter);
+            i = Mathf.Clamp(i, 0, ClusterLayoutCatalog.MaxCustomInner);
+            o = Mathf.Clamp(o, 0, ClusterLayoutCatalog.MaxCustomOuter);
+            if (c + i + o <= 0) c = 1;
+
+            ApplyToSelfAndSymmetry(m =>
+            {
+                m.customRingMode = true;
+                m.centerRingCount = c;
+                m.innerRingCount = i;
+                m.outerRingCount = o;
+                m.RebuildCluster(StartState.Editor, recalculateDragCubes: true, notifyB9: true, refreshPAW: true);
+            });
+            NotifyShipOrVesselChanged();
+        }
+
+        internal void StudioSyncOffsetsToSymmetryAndReposition()
+        {
+            OnTransformSliderChanged(null, null);
         }
 
         #endregion
@@ -1193,6 +1382,7 @@ namespace BestPartIsNoPart
             HookEditorField(nameof(radialYaw), OnTransformSliderChanged);
             HookEditorField(nameof(optimizeLights), OnOptimizeLightsChanged);
             HookEditorField(nameof(optimizeColliders), OnOptimizeCollidersChanged);
+            HookEditorField(nameof(bakeStaticMeshes), OnBakeStaticMeshesChanged);
 
             HookAllSceneField(nameof(centerRingActive), OnRingToggleChanged);
             HookAllSceneField(nameof(innerRingActive), OnRingToggleChanged);
@@ -1271,6 +1461,13 @@ namespace BestPartIsNoPart
             SetFieldVisibility(nameof(outerVerticalOffset), editOuter, false);
             SetFieldVisibility(nameof(outerNozzleSpinDeg), editOuter, false);
 
+            BaseEvent autoFitEvt = Events[nameof(AutoFitToParentEvent)];
+            if (autoFitEvt != null)
+            {
+                autoFitEvt.guiActiveEditor = isCluster && part != null && part.parent != null;
+                autoFitEvt.guiActive = false;
+            }
+
             BaseEvent resetRingEvt = Events[nameof(ResetRingOffsetsEvent)];
             if (resetRingEvt != null)
             {
@@ -1282,6 +1479,7 @@ namespace BestPartIsNoPart
             SetFieldVisibility(nameof(radialYaw), isCluster, false);
             SetFieldVisibility(nameof(optimizeLights), n > 4, false);
             SetFieldVisibility(nameof(optimizeColliders), n > 8, false);
+            SetFieldVisibility(nameof(bakeStaticMeshes), n >= 4, false);
 
             // Ring toggles (Editor & Flight when >= 2 populated ring groups)
             SetFieldVisibility(nameof(centerRingActive), hasMultiRing && _groupCenterCount > 0, hasMultiRing && _groupCenterCount > 0);
@@ -1506,6 +1704,13 @@ namespace BestPartIsNoPart
                 if (m._slotRoots != null)
                     ClusterGeometryBuilder.ApplyColliderOptimization(m._slotRoots, m._layoutSlots, opt);
             });
+        }
+
+        private void OnBakeStaticMeshesChanged(BaseField field, object oldValue)
+        {
+            if (_suppressCallbacks) return;
+            bool bake = bakeStaticMeshes;
+            ApplyToSelfAndSymmetry(m => m.bakeStaticMeshes = bake);
         }
 
         private void OnRingToggleChanged(BaseField field, object oldValue)

@@ -14,7 +14,7 @@ namespace BestPartIsNoPart
     ///   - 100% reversible VAB Unweld restoring every original part, resource, and attachment
     ///   - Zero per-frame CPU cost in Flight (enabled = false, 0.000 ms, 0 B GC)
     /// </summary>
-    public sealed class ModuleBPNPWeld : PartModule, IPartMassModifier, IPartCostModifier, IModuleInfo, IBPNPInteropTarget
+    public sealed class ModuleBPNPWeld : PartModule, IPartMassModifier, IPartCostModifier, IModuleInfo, ITorqueProvider, IBPNPInteropTarget
     {
         public const string SyntheticNodePrefix = "bpnp_weld_";
         private const string GroupId = "BPNP_Weld";
@@ -87,6 +87,40 @@ namespace BestPartIsNoPart
         [KSPField(isPersistant = true)]
         public Vector3 weldedCoMOffset = Vector3.zero;
 
+        // Absorbed functional passive modules (Reaction Wheels & always-on RTG Generators)
+        [KSPField(isPersistant = true)]
+        public float absorbedRwPitch = 0f;
+
+        [KSPField(isPersistant = true)]
+        public float absorbedRwYaw = 0f;
+
+        [KSPField(isPersistant = true)]
+        public float absorbedRwRoll = 0f;
+
+        [KSPField(isPersistant = true)]
+        public float absorbedRwEcRate = 0f;
+
+        [KSPField(isPersistant = true)]
+        public float absorbedRwResponseSpeed = 30f;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Welded Torque",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_Toggle(disabledText = "Off", enabledText = "Active", scene = UI_Scene.All, affectSymCounterparts = UI_Scene.None)]
+        public bool absorbedRwEnabled = true;
+
+        [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Welded Torque Limit",
+            guiUnits = "%", guiFormat = "F0",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        [UI_FloatRange(minValue = 0f, maxValue = 100f, stepIncrement = 5f, scene = UI_Scene.All, affectSymCounterparts = UI_Scene.None)]
+        public float absorbedRwAuthorityPct = 100f;
+
+        [KSPField(isPersistant = true)]
+        public float absorbedGenEcRate = 0f;
+
+        [KSPField(isPersistant = false, guiActive = false, guiActiveEditor = false, guiName = "Welded Systems",
+            groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
+        public string weldedFuncDisplay = string.Empty;
+
         [KSPField(isPersistant = true, guiActive = false, guiActiveEditor = false, guiName = "Optimize Colliders",
             groupName = GroupId, groupDisplayName = GroupTitle, groupStartCollapsed = false)]
         [UI_Toggle(disabledText = "Off", enabledText = "On", scene = UI_Scene.Editor, affectSymCounterparts = UI_Scene.None)]
@@ -139,10 +173,25 @@ namespace BestPartIsNoPart
         private bool _baseCoMCaptured;
         private bool _started;
         private BPNPStaticMeshBaker.BakeHandle _bakeHandle;
+        private int _ecResId = -1;
+        private Vector3 _rwInputVec;
 
         public bool IsWelded => isWelded && _weldedParts.Count > 0;
         public int WeldedPartCount => weldedPartCount;
         internal int BakedDrawCallsSaved => _bakeHandle != null ? _bakeHandle.SavedDrawCalls : 0;
+        internal bool HasAbsorbedRw => absorbedRwPitch > 1e-4f || absorbedRwYaw > 1e-4f || absorbedRwRoll > 1e-4f;
+        internal bool HasAbsorbedGen => absorbedGenEcRate > 1e-5f;
+
+        [KSPAction("Weld: Toggle Absorbed Torque")]
+        public void ToggleAbsorbedTorqueAction(KSPActionParam param)
+        {
+            if (!IsWelded || !HasAbsorbedRw) return;
+            if (param.type == KSPActionType.Activate) absorbedRwEnabled = true;
+            else if (param.type == KSPActionType.Deactivate) absorbedRwEnabled = false;
+            else absorbedRwEnabled = !absorbedRwEnabled;
+            UpdateFixedUpdateEnabled();
+            UpdatePawVisibility(refreshWindow: false);
+        }
 
         #endregion
 
@@ -329,6 +378,7 @@ namespace BestPartIsNoPart
             if (!HighLogic.LoadedSceneIsEditor && !HighLogic.LoadedSceneIsFlight) return;
 
             SoftInterop.EnsureInitialized();
+            ResolveEcResourceId();
             CaptureBaseCoM();
             ConfigureUIControls();
 
@@ -373,7 +423,90 @@ namespace BestPartIsNoPart
                     ClusterAdapterState.NotifyTweakScaleMassCost(part);
             }
 
+            UpdateFixedUpdateEnabled();
             UpdatePawVisibility(refreshWindow: false);
+        }
+
+        private void ResolveEcResourceId()
+        {
+            if (_ecResId != -1 || PartResourceLibrary.Instance == null) return;
+            PartResourceDefinition def = PartResourceLibrary.Instance.GetDefinition("ElectricCharge");
+            if (def != null) _ecResId = def.id;
+        }
+
+        private void UpdateFixedUpdateEnabled()
+        {
+            enabled = HighLogic.LoadedSceneIsFlight && IsWelded && (HasAbsorbedGen || (HasAbsorbedRw && absorbedRwEnabled));
+        }
+
+        /// <summary>
+        /// Zero-GC Flight FixedUpdate that ONLY runs when this welded assembly absorbed Reaction Wheel(s)
+        /// and/or always-on RTG Generator(s). Stays completely disabled (0.000 ms) for pure structural/tank welds!
+        /// </summary>
+        private void FixedUpdate()
+        {
+            if (!HighLogic.LoadedSceneIsFlight || !IsWelded || part == null || !part.started)
+            {
+                enabled = false;
+                return;
+            }
+
+            float dt = TimeWarp.fixedDeltaTime;
+            if (dt <= 0f) return;
+
+            if (HasAbsorbedGen && _ecResId != -1)
+                part.RequestResource(_ecResId, -(double)absorbedGenEcRate * dt, ResourceFlowMode.ALL_VESSEL);
+
+            if (HasAbsorbedRw && absorbedRwEnabled && vessel != null && !part.packed)
+            {
+                float auth = Mathf.Clamp01(absorbedRwAuthorityPct * 0.01f);
+                float p = vessel.ctrlState.pitch;
+                float r = vessel.ctrlState.roll;
+                float y = vessel.ctrlState.yaw;
+
+                Vector3 target;
+                target.x = p * absorbedRwPitch * auth;
+                target.y = r * absorbedRwRoll * auth;
+                target.z = y * absorbedRwYaw * auth;
+
+                float speed = absorbedRwResponseSpeed > 1f ? absorbedRwResponseSpeed : 30f;
+                _rwInputVec = Vector3.Lerp(_rwInputVec, target, Mathf.Clamp01(speed * dt));
+
+                float inputSum = (Mathf.Abs(p) + Mathf.Abs(r) + Mathf.Abs(y)) * auth;
+                if (inputSum > 1e-5f)
+                {
+                    bool operational = true;
+                    if (absorbedRwEcRate > 1e-6f && _ecResId != -1)
+                    {
+                        double ecNeed = (double)absorbedRwEcRate * inputSum * dt;
+                        double ecGot = part.RequestResource(_ecResId, ecNeed, ResourceFlowMode.ALL_VESSEL);
+                        operational = ecGot >= ecNeed * 0.9;
+                    }
+
+                    if (operational)
+                        part.AddTorque(vessel.ReferenceTransform.rotation * -_rwInputVec);
+                    else
+                        _rwInputVec = Vector3.zero;
+                }
+                else if (_rwInputVec.sqrMagnitude > 1e-6f)
+                {
+                    _rwInputVec = Vector3.zero;
+                }
+            }
+        }
+
+        public void GetPotentialTorque(out Vector3 pos, out Vector3 neg)
+        {
+            if (!HighLogic.LoadedSceneIsFlight || !IsWelded || !HasAbsorbedRw || !absorbedRwEnabled)
+            {
+                pos = Vector3.zero;
+                neg = Vector3.zero;
+                return;
+            }
+            float auth = Mathf.Clamp01(absorbedRwAuthorityPct * 0.01f);
+            pos.x = neg.x = absorbedRwPitch * auth;
+            pos.y = neg.y = absorbedRwRoll * auth;
+            pos.z = neg.z = absorbedRwYaw * auth;
         }
 
         private void OnDestroy()
@@ -398,6 +531,14 @@ namespace BestPartIsNoPart
                 copy._baseCoMOffset = _baseCoMOffset;
                 copy._baseCoMCaptured = _baseCoMCaptured;
                 copy.bakeStaticMeshes = bakeStaticMeshes;
+                copy.absorbedRwPitch = absorbedRwPitch;
+                copy.absorbedRwYaw = absorbedRwYaw;
+                copy.absorbedRwRoll = absorbedRwRoll;
+                copy.absorbedRwEcRate = absorbedRwEcRate;
+                copy.absorbedRwResponseSpeed = absorbedRwResponseSpeed;
+                copy.absorbedRwEnabled = absorbedRwEnabled;
+                copy.absorbedRwAuthorityPct = absorbedRwAuthorityPct;
+                copy.absorbedGenEcRate = absorbedGenEcRate;
                 copy._weldedParts.Clear();
                 for (int i = 0; i < _weldedParts.Count; i++)
                 {
@@ -562,9 +703,10 @@ namespace BestPartIsNoPart
             Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
             if (modelRoot == null) return;
 
-            // On a Crewed Anchor-Only part, bake ONLY the absorbed BPNP_WELD_* passive slots so the habitat's
-            // own IVA/window/hatch/animated meshes remain 100% untouched.
-            List<Transform> scope = part.CrewCapacity > 0 ? _slotRoots : null;
+            // On a Crewed or Probe Command Anchor-Only part, bake ONLY the absorbed BPNP_WELD_* passive slots so the
+            // anchor's own IVA/window/hatch/blinker/animated meshes remain 100% untouched.
+            bool isSpecialAnchor = part.CrewCapacity > 0 || part.FindModuleImplementing<ModuleCommand>() != null;
+            List<Transform> scope = isSpecialAnchor ? _slotRoots : null;
             _bakeHandle = BPNPStaticMeshBaker.BakeWeldedMeshes(part, modelRoot, extraExcludedRenderers: null, onlyUnderRoots: scope);
         }
 
@@ -704,6 +846,8 @@ namespace BestPartIsNoPart
 
             float sumAddedDry = 0f;
             float sumAddedCost = 0f;
+            float sumRwPitch = 0f, sumRwYaw = 0f, sumRwRoll = 0f, sumRwEc = 0f, maxRwSpeed = 30f;
+            float sumGenEc = 0f;
 
             // Track external child reparenting work so we mutate hierarchy cleanly after snapshots!
             var externalStackReparents = new List<Tuple<Part, AttachNode, AttachNode>>(); // (child, newSynNodeOnAnchor, childOppNode)
@@ -762,6 +906,35 @@ namespace BestPartIsNoPart
                 sumAddedCost += pFullCost;
                 totalMassSum += pTotMass;
                 weightedCoMSum += pCoMLocal * pTotMass;
+
+                // 2b. Absorb linear passive functional modules (Reaction Wheels & always-on RTG Generators)
+                if (p.Modules != null)
+                {
+                    for (int m = 0; m < p.Modules.Count; m++)
+                    {
+                        PartModule pm = p.Modules[m];
+                        if (pm is ModuleReactionWheel rw)
+                        {
+                            sumRwPitch += Mathf.Max(0f, rw.PitchTorque);
+                            sumRwYaw += Mathf.Max(0f, rw.YawTorque);
+                            sumRwRoll += Mathf.Max(0f, rw.RollTorque);
+                            if (rw.torqueResponseSpeed > maxRwSpeed) maxRwSpeed = rw.torqueResponseSpeed;
+                            if (rw.resHandler != null && rw.resHandler.inputResources != null)
+                            {
+                                for (int r = 0; r < rw.resHandler.inputResources.Count; r++)
+                                {
+                                    ModuleResource mr = rw.resHandler.inputResources[r];
+                                    if (mr != null && string.Equals(mr.name, "ElectricCharge", StringComparison.Ordinal))
+                                        sumRwEc += (float)Math.Max(0.0, mr.rate);
+                                }
+                            }
+                        }
+                        else if (pm is ModuleGenerator gen && BPNPPartSafety.IsSafeAbsorbableGenerator(gen, out float ecRate))
+                        {
+                            sumGenEc += ecRate;
+                        }
+                    }
+                }
 
                 // 3. Collect external stack & open stack AttachNodes on p
                 for (int n = 0; n < p.attachNodes.Count; n++)
@@ -900,11 +1073,21 @@ namespace BestPartIsNoPart
             weldedPartCount = _weldedParts.Count + 1;
             addedDryMass = sumAddedDry;
             addedFullCost = sumAddedCost;
+            absorbedRwPitch = sumRwPitch;
+            absorbedRwYaw = sumRwYaw;
+            absorbedRwRoll = sumRwRoll;
+            absorbedRwEcRate = sumRwEc;
+            absorbedRwResponseSpeed = maxRwSpeed;
+            absorbedRwEnabled = true;
+            absorbedRwAuthorityPct = 100f;
+            absorbedGenEcRate = sumGenEc;
+            _rwInputVec = Vector3.zero;
             weldedCoMOffset = totalMassSum > 1e-6 ? (weightedCoMSum / (float)totalMassSum) : _baseCoMOffset;
             part.CoMOffset = weldedCoMOffset;
 
             RebuildWeldedGeometry(recalculateDragCubes: true);
             ApplyWeldedVariantLock(true);
+            UpdateFixedUpdateEnabled();
 
             if (HighLogic.LoadedSceneIsEditor)
                 ClusterAdapterState.NotifyTweakScaleMassCost(part);
@@ -976,6 +1159,16 @@ namespace BestPartIsNoPart
             weldedPartCount = 1;
             addedDryMass = 0f;
             addedFullCost = 0f;
+            absorbedRwPitch = 0f;
+            absorbedRwYaw = 0f;
+            absorbedRwRoll = 0f;
+            absorbedRwEcRate = 0f;
+            absorbedRwResponseSpeed = 30f;
+            absorbedRwEnabled = true;
+            absorbedRwAuthorityPct = 100f;
+            absorbedGenEcRate = 0f;
+            _rwInputVec = Vector3.zero;
+            enabled = false;
             weldedCoMOffset = _baseCoMOffset;
             part.CoMOffset = _baseCoMOffset;
 
@@ -1277,6 +1470,44 @@ namespace BestPartIsNoPart
                     }
                 };
             }
+
+            BaseField rwEnFld = Fields[nameof(absorbedRwEnabled)];
+            if (rwEnFld != null)
+            {
+                Callback<BaseField, object> onRwToggle = (f, old) =>
+                {
+                    UpdateFixedUpdateEnabled();
+                    UpdatePawVisibility(refreshWindow: true);
+                    if (HighLogic.LoadedSceneIsEditor && part?.symmetryCounterparts != null)
+                    {
+                        for (int i = 0; i < part.symmetryCounterparts.Count; i++)
+                        {
+                            var other = part.symmetryCounterparts[i]?.FindModuleImplementing<ModuleBPNPWeld>();
+                            if (other != null) other.absorbedRwEnabled = absorbedRwEnabled;
+                        }
+                    }
+                };
+                if (rwEnFld.uiControlEditor != null) rwEnFld.uiControlEditor.onFieldChanged = onRwToggle;
+                if (rwEnFld.uiControlFlight != null) rwEnFld.uiControlFlight.onFieldChanged = onRwToggle;
+            }
+
+            BaseField rwAuthFld = Fields[nameof(absorbedRwAuthorityPct)];
+            if (rwAuthFld != null)
+            {
+                Callback<BaseField, object> onRwAuth = (f, old) =>
+                {
+                    if (HighLogic.LoadedSceneIsEditor && part?.symmetryCounterparts != null)
+                    {
+                        for (int i = 0; i < part.symmetryCounterparts.Count; i++)
+                        {
+                            var other = part.symmetryCounterparts[i]?.FindModuleImplementing<ModuleBPNPWeld>();
+                            if (other != null) other.absorbedRwAuthorityPct = absorbedRwAuthorityPct;
+                        }
+                    }
+                };
+                if (rwAuthFld.uiControlEditor != null) rwAuthFld.uiControlEditor.onFieldChanged = onRwAuth;
+                if (rwAuthFld.uiControlFlight != null) rwAuthFld.uiControlFlight.onFieldChanged = onRwAuth;
+            }
         }
 
         private void OnPawShown(UIPartActionWindow window, Part targetPart)
@@ -1408,6 +1639,26 @@ namespace BestPartIsNoPart
 
             BaseField stFld = Fields[nameof(weldStatusDisplay)];
             if (stFld != null) { stFld.guiActive = active; stFld.guiActiveEditor = active; }
+
+            bool hasRw = active && HasAbsorbedRw;
+            bool hasGen = active && HasAbsorbedGen;
+            if (hasRw && hasGen)
+                weldedFuncDisplay = $"RW {absorbedRwPitch:F1}/{absorbedRwYaw:F1}/{absorbedRwRoll:F1} kNm | RTG +{absorbedGenEcRate:F2} EC/s";
+            else if (hasRw)
+                weldedFuncDisplay = $"RW {absorbedRwPitch:F1}/{absorbedRwYaw:F1}/{absorbedRwRoll:F1} kNm ({absorbedRwEcRate:F2} EC/s)";
+            else if (hasGen)
+                weldedFuncDisplay = $"RTG +{absorbedGenEcRate:F2} EC/s";
+            else
+                weldedFuncDisplay = string.Empty;
+
+            BaseField funcFld = Fields[nameof(weldedFuncDisplay)];
+            if (funcFld != null) { funcFld.guiActive = hasRw || hasGen; funcFld.guiActiveEditor = hasRw || hasGen; }
+
+            BaseField rwEnFld = Fields[nameof(absorbedRwEnabled)];
+            if (rwEnFld != null) { rwEnFld.guiActive = hasRw; rwEnFld.guiActiveEditor = hasRw; }
+
+            BaseField rwAuthFld = Fields[nameof(absorbedRwAuthorityPct)];
+            if (rwAuthFld != null) { rwAuthFld.guiActive = hasRw && absorbedRwEnabled; rwAuthFld.guiActiveEditor = hasRw && absorbedRwEnabled; }
 
             BaseField lockFld = Fields[nameof(variantLockDisplay)];
             if (lockFld != null)

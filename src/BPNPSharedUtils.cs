@@ -73,6 +73,7 @@ namespace BestPartIsNoPart
         };
 
         // Additional modules disallowed for Structural/Tank Multi-Select Weld (but allowed in SymmetryMerge!)
+        // Note: ModuleReactionWheel and always-on zero-input RTG ModuleGenerator ARE absorbed cleanly by ModuleBPNPWeld!
         private static readonly HashSet<string> WeldExtraBlacklist = new HashSet<string>(StringComparer.Ordinal)
         {
             "ModuleEngines",
@@ -82,11 +83,13 @@ namespace BestPartIsNoPart
             "ModuleLight",
             "ModuleGimbal",
             "ModuleResourceIntake",
-            "ModuleGenerator",
             "ModuleDataTransmitter",
-            "ModuleReactionWheel",
             "ModuleActiveRadiator",
             "ModuleSystemHeatRadiator",
+            "ModuleRadioisotopeGenerator",
+            "FissionReactor",
+            "ModuleSystemHeatFissionReactor",
+            "ModuleAlternator",
             "ModuleBPNPEngineCluster",
             "ModuleBPNPRcsArray"
         };
@@ -173,24 +176,71 @@ namespace BestPartIsNoPart
             "CompoundPartModule",
             "ModuleBPNPEngineCluster",
             "ModuleBPNPRcsArray",
-            "ModuleBPNPDeployableArray"
+            "ModuleBPNPDeployableArray",
+            "WBIPropSpinner",
+            "WBIHoverController"
         };
 
         /// <summary>
-        /// Returns true if this part is safe to be ABSORBED into a welded assembly (always uncrewed, passive).
+        /// Returns true if a ModuleGenerator is a pure always-on, zero-input ElectricCharge RTG safe for weld absorption.
+        /// </summary>
+        public static bool IsSafeAbsorbableGenerator(ModuleGenerator gen, out float ecPerSec)
+        {
+            ecPerSec = 0f;
+            if (gen == null || !gen.isAlwaysActive || gen.isThrottleControlled) return false;
+            if (gen.resHandler == null) return false;
+            if (gen.resHandler.inputResources != null && gen.resHandler.inputResources.Count > 0) return false;
+            if (gen.resHandler.outputResources == null || gen.resHandler.outputResources.Count == 0) return false;
+
+            double totalEc = 0.0;
+            for (int i = 0; i < gen.resHandler.outputResources.Count; i++)
+            {
+                ModuleResource mr = gen.resHandler.outputResources[i];
+                if (mr == null) continue;
+                if (!string.Equals(mr.name, "ElectricCharge", StringComparison.Ordinal))
+                    return false;
+                if (mr.rate > 0.0) totalEc += mr.rate;
+            }
+            if (totalEc <= 0.0) return false;
+            ecPerSec = (float)totalEc;
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if this part is safe to be ABSORBED into a welded assembly
+        /// (always uncrewed, non-command, passive structural/tank/battery + optional Reaction Wheel or always-on RTG).
         /// </summary>
         public static bool IsWeldAbsorbablePart(Part part, out string reason) => IsWeldEligiblePart(part, out reason);
 
         /// <summary>
-        /// Returns true if this part is a Crewed part that may act ONLY as the surviving Weld Anchor
-        /// (retaining its IVA, crew seats, hatches, ModuleCommand/ScienceLab untouched while absorbing passive neighbors).
+        /// Returns true if this part is a Crewed habitat/pod that may act ONLY as the surviving Weld Anchor.
         /// </summary>
         public static bool IsCrewedAnchorOnly(Part part) =>
             part != null && part.CrewCapacity > 0 && IsWeldAnchorEligiblePart(part, out _);
 
         /// <summary>
+        /// Returns true if this part is an uncrewed Probe/Command Core that may act ONLY as the surviving Weld Anchor.
+        /// </summary>
+        public static bool IsProbeAnchorOnly(Part part) =>
+            part != null && part.CrewCapacity <= 0 && HasCommandModule(part) && IsWeldAnchorEligiblePart(part, out _);
+
+        /// <summary>
+        /// Returns true if this part is either a Crewed or Probe Command Anchor-Only part (never absorbed).
+        /// </summary>
+        public static bool IsAnchorOnlyPart(Part part) =>
+            part != null && (part.CrewCapacity > 0 || HasCommandModule(part)) && IsWeldAnchorEligiblePart(part, out _);
+
+        private static bool HasCommandModule(Part part)
+        {
+            if (part == null || part.Modules == null) return false;
+            for (int i = 0; i < part.Modules.Count; i++)
+                if (part.Modules[i] is ModuleCommand) return true;
+            return false;
+        }
+
+        /// <summary>
         /// Returns true if this part may serve as the surviving root Anchor of a welded assembly
-        /// (either any passive weldable part OR a safe Crewed habitat/lab/command pod).
+        /// (either any passive weldable part OR a safe Crewed habitat/lab/pod OR a safe Probe/Command Core).
         /// </summary>
         public static bool IsWeldAnchorEligiblePart(Part part, out string reason)
         {
@@ -199,7 +249,8 @@ namespace BestPartIsNoPart
                 reason = "Invalid part";
                 return false;
             }
-            if (part.CrewCapacity <= 0)
+            bool isSpecialAnchor = part.CrewCapacity > 0 || HasCommandModule(part);
+            if (!isSpecialAnchor)
                 return IsWeldEligiblePart(part, out reason);
 
             reason = null;
@@ -230,13 +281,13 @@ namespace BestPartIsNoPart
                     if (CrewedAnchorBlacklist.Contains(typeName) ||
                         pm is ModuleEngines || pm is ModuleLiftingSurface ||
                         pm is ModuleWheelBase || pm is ModuleDecouple || pm is ModuleAnchoredDecoupler ||
-                        pm is ModuleDockingNode || pm is ModuleParachute ||
+                        pm is ModuleDockingNode || pm is ModuleParachute || pm is ModuleProceduralFairing ||
                         typeName.StartsWith("ModuleRobotic", StringComparison.Ordinal) ||
                         typeName.StartsWith("KSPWheel", StringComparison.Ordinal) ||
                         typeName.StartsWith("Procedural", StringComparison.Ordinal) ||
                         typeName.StartsWith("FAR", StringComparison.Ordinal))
                     {
-                        reason = "Unsupported on crewed anchor: " + typeName;
+                        reason = "Unsupported on anchor: " + typeName;
                         return false;
                     }
                 }
@@ -255,7 +306,7 @@ namespace BestPartIsNoPart
             }
             if (part.CrewCapacity > 0)
             {
-                reason = "Crewed part";
+                reason = "Crewed part (Anchor-Only)";
                 return false;
             }
             if (part is CompoundPart)
@@ -282,7 +333,23 @@ namespace BestPartIsNoPart
                         reason = "Already welded (Unweld first)";
                         return false;
                     }
-                    if (WeldExtraBlacklist.Contains(typeName) || pm is ModuleEngines || pm is ModuleRCS || pm is ModuleLight)
+                    if (pm is ModuleCommand)
+                    {
+                        reason = "Probe/Command core (Anchor-Only)";
+                        return false;
+                    }
+                    if (pm is ModuleGenerator gen)
+                    {
+                        if (!IsSafeAbsorbableGenerator(gen, out _))
+                        {
+                            reason = "Unsupported generator (toggle/fuel)";
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (WeldExtraBlacklist.Contains(typeName) || pm is ModuleEngines || pm is ModuleRCS || pm is ModuleLight ||
+                        typeName.IndexOf("Fission", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        typeName.IndexOf("Radioisotope", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         reason = "Active module: " + typeName;
                         return false;

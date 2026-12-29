@@ -6,7 +6,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/KSP-1.12.5-0f172a?style=flat-square" alt="KSP 1.12.5">
-  <img src="https://img.shields.io/badge/version-2.5.0-0284c7?style=flat-square" alt="Version 2.5.0">
+  <img src="https://img.shields.io/badge/version-2.6.0-0284c7?style=flat-square" alt="Version 2.6.0">
   <img src="https://img.shields.io/badge/.NET-4.7.2-1e293b?style=flat-square" alt=".NET 4.7.2">
   <img src="https://img.shields.io/badge/Harmony-2.x-334155?style=flat-square" alt="Harmony 2">
   <img src="https://img.shields.io/badge/ModuleManager-4.2%2B-334155?style=flat-square" alt="ModuleManager 4.2+">
@@ -41,7 +41,7 @@ Every tool is reversible through Part Action Window actions or editor `Ctrl+Z` u
 | Target game | Kerbal Space Program 1.12.5 |
 | Runtime framework | .NET Framework 4.7.2 |
 | Hard dependencies | `ModuleManager` 4.2 or newer, `000_Harmony` |
-| Soft-optional integrations | TweakScale, B9PartSwitch, Waterfall, SystemHeat, DeployableEngines, ReStock, FarFutureTechnologies, Kopernicus, z_BetterRCS |
+| Soft-optional integrations | TweakScale, B9PartSwitch, Waterfall, SystemHeat, DeployableEngines, ReStock, FarFutureTechnologies, Kopernicus, z_BetterRCS, FARRedux |
 | Weld and Optimizer hotkey | `Alt+W` in VAB and SPH, or toolbar button |
 | Performance guards panel | Stock Difficulty Options under `BestPartIsNoPart` |
 
@@ -54,7 +54,8 @@ flowchart LR
     VAB --> T3[3. Deployable Array\nUp to 64 panels,\n2 Hz multi-point sun LOS]
     VAB --> T4[4. Symmetry Merge\nUp to 32 same-parent\nleaf parts or lights]
     VAB --> T5[5. Dynamic Part Weld\nUp to 120 connected parts\nplus Craft Optimizer]
-    T2 --> Baker[Flight Static Mesh Baker\n60,000-vertex UInt16 chunks]
+    T1 --> Baker[Flight Static Mesh Baker\n60,000-vertex UInt16 chunks\nFARRedux-safe]
+    T2 --> Baker
     T4 --> Baker
     T5 --> Baker
 ```
@@ -63,8 +64,8 @@ flowchart LR
 
 `ModuleBPNPEngineCluster` attaches via `BestPartIsNoPart_EngineCluster.cfg` to stack-mounted liquid, cryogenic, nuclear, and electric engines while excluding solid boosters, intakes, command pods, launch clamps, and SSTU clusters.
 
-- **Presets and 3-ring geometry.** Packs `1` to `50` nozzles into a single part across `36` built-in layouts including Saturn V `Five_1_4`, Falcon 9 `Nine_1_8`, `SuperHeavy_29`, `N1_30`, `SuperHeavy_33`, and `ThirtySeven_Hex3`, plus custom `BPNP_CLUSTER_LAYOUT` ConfigNodes loaded from `GameDatabase`. Custom 3-ring mode allows `0` to `6` center, `0` to `16` inner, and `0` to `28` outer nozzles up to `50` total, with live spacing, per-ring radius, orbital rotation, vertical offset, nozzle spin, and radial or uniform yaw adjustments.
-- **Exact physics and heat scaling.** Scales dry mass and cost via `IPartMassModifier` and `IPartCostModifier`, multiplies `minThrust`, `maxThrust`, fuel flow, `ModuleAlternator` rates, `ModuleSystemHeatEngine.systemPower` by active nozzle count, and `ModuleSystemHeat.volume` plus Far Future `ModuleChargeableEngine` values by total nozzle count. Suppresses `ModuleJettison` shrouds when count exceeds `1`, caps realtime Waterfall plume `Light` components to `4` evenly spaced active nozzles, and keeps Slot `0` plus `8` outermost colliders when count exceeds `8`.
+- **Presets, 3-ring geometry, and auto-fit.** Packs `1` to `50` nozzles into a single part across `36` built-in layouts including Saturn V `Five_1_4`, Falcon 9 `Nine_1_8`, `SuperHeavy_29`, `N1_30`, `SuperHeavy_33`, and `ThirtySeven_Hex3`, plus custom `BPNP_CLUSTER_LAYOUT` ConfigNodes loaded from `GameDatabase`. Custom 3-ring mode allows `0` to `6` center, `0` to `16` inner, and `0` to `28` outer nozzles up to `50` total, with live spacing, per-ring radius, orbital rotation, vertical offset, nozzle spin, radial or uniform yaw adjustments, and one-click `Auto-Fit to Parent Tank` measuring the parent attachment-plane diameter. Also accessible through the visual **Cluster Studio** tab inside the `Alt+W` HUD with a live 2D top-down nozzle blueprint, parent rim outline, spin heading ticks, and overlap detection.
+- **Exact physics, partial mesh baking, and heat scaling.** Scales dry mass and cost via `IPartMassModifier` and `IPartCostModifier`, multiplies `minThrust`, `maxThrust`, fuel flow, `ModuleAlternator` rates, `ModuleSystemHeatEngine.systemPower` by active nozzle count, and `ModuleSystemHeat.volume` plus Far Future `ModuleChargeableEngine` values by total nozzle count. Suppresses `ModuleJettison` shrouds when count exceeds `1`, caps realtime Waterfall plume `Light` components to `4` evenly spaced active nozzles, keeps Slot `0` plus `8` outermost colliders when count exceeds `8`, and optionally bakes rigid non-gimbal, non-emissive hardware on `4+` engine clusters during Flight while leaving gimbaled nozzles, pistons, and emissive bells untouched.
 - **Independent ring shutdown and bell glow.** Toggle `Center`, `Inner`, and `Outer` rings independently through PAW buttons or `8` action groups including `Step Down Active Rings` cycling `C+I+O`, `C+I`, `C`, and `All`. Off rings silence Waterfall `EffectRoot`s and particle emitters while `ClusterColorChangerGuard` isolates `Part.mpb` so hover highlights and thermal overlays never illuminate shut-down bells.
 - **Differential thrust steering.** `BPNPDifferentialThrustVesselModule` computes pitch and yaw torque across both intra-cluster nozzles and cross-booster engines via `DifferentialThrustRegistry` and a Harmony postfix on `ModuleEngines.UpdateThrottle`. Opposing nozzles throttle down to a configurable floor from `0%` to `95%` with default `50%`, and `ITorqueProvider` reports live pitch and yaw torque to Stock SAS and MechJeb2. In default `Uncovered + Roll` mode, `ModuleGimbal` disables pitch or yaw only on axes covered by differential thrust while keeping roll gimbal active and restoring original gimbal masks losslessly. Waterfall plumes shrink in width and length proportionally to each nozzle's throttle factor and extinguish at or below `3%`.
 
@@ -94,17 +95,17 @@ The module detects the parent cylinder axis automatically on attach or move, cen
 
 Press `Alt+W` in the VAB or SPH, or click the BestPartIsNoPart toolbar icon, to open the `BPNPWeldEditorAddon` HUD. Raycast picking highlights the Anchor in cyan, selected parts in green, valid hover targets in yellow or cyan-teal for Crewed Anchor-Only habitats, blocked parts in red with the exact reason, and existing welded assemblies in magenta for one-click unwelding.
 
-- **Part Weld tab.** Supports manual multi-select and `+ Connected Safe` breadth-first flood fill up to `120` parts without climbing past a Crewed Anchor-Only root. Enforces a single connected subtree and mirrors welds across symmetric booster stacks in one click. Crewed pods, habitats, labs, and airlocks act strictly as Anchors so their IVA, hatches, seats, `ModuleCommand`, and `ModuleScienceLab` stay untouched while absorbing adjacent passive tanks, batteries, and structure.
-- **Craft Optimizer tab.** Audits the whole craft across four buckets. Those buckets are mergeable leaf groups, `CModuleStrut` struts converted to `rigidAttachment` plus `Grandparent` or `Heaviest` autostrut without touching fuel lines, connected weldable chains of `3` or more parts, and unmerged RCS symmetry groups. `Optimize All Safe` executes every safe pass under a single undo step.
+- **Part Weld tab.** Supports manual multi-select and `+ Connected Safe` breadth-first flood fill up to `120` parts without climbing past a Crewed or Probe Command Anchor-Only root. Enforces a single connected subtree and mirrors welds across symmetric booster stacks in one click. Crewed pods, habitats, labs, airlocks, and uncrewed Probe Cores (`ModuleCommand`) act strictly as Anchors so IVA, hatches, seats, `ModuleCommand`, SAS, CommNet, and `ModuleScienceLab` stay untouched while absorbing adjacent passive tanks, batteries, structure, `ModuleReactionWheel`, and always-on zero-input RTG `ModuleGenerator` parts (`ModuleBPNPWeld` implements `ITorqueProvider` and stays disabled at `0.000 ms` unless Reaction Wheels or RTGs were absorbed).
+- **Stage-aware Auto-Compact & Craft Optimizer tab.** Audits the whole craft across four buckets: stage-safe symmetry-verified weld islands (never crossing decouplers, docking ports, fairings, wings, wheels, or robotics), mergeable leaf groups, `CModuleStrut` struts converted to `rigidAttachment` plus `Grandparent` or `Heaviest` autostrut without touching fuel lines, and unmerged RCS symmetry groups. Offers a color-coded **Preview 3D** overlay, one-click **`Auto-Compact Ship`** executing welds, leaf merges, and struts under a single `Ctrl+Z` undo snapshot, and one-click **`Unweld All Assemblies`** to restore full editability anytime.
 - **Lossless persistence and synthetic attach nodes.** `ModuleBPNPWeld` aggregates dry mass, cost, mass-weighted `weldedCoMOffset`, and all `PartResources`, replays B9PartSwitch and `ModulePartVariants` visual diffs by integer child-index paths, hides Anchor variant controls while welded to prevent state drift, updates `DragCubes`, and creates `bpnp_weld_*` synthetic `AttachNode`s for external children and open stack nodes. A Harmony postfix on `Part.FindAttachNode` stubs synthetic nodes during `.craft` load before `OnLoad` runs. `Unweld` restores every absorbed part, base resource, and external stack or surface attachment in breadth-first order.
 
 ## Flight mesh baking and performance guards
 
 ### Static mesh baker
 
-`BPNPStaticMeshBaker` executes once during Flight `OnStartFinished` when `bakeStaticMeshes` is enabled on `ModuleBPNPWeld` with `3` or more parts, non-engine `ModuleBPNPSymmetryMerge` with `2` or more parts, and `ModuleBPNPRcsArray` with more than `1` block. On Crewed Anchor-Only welds, baking touches only absorbed passive slots so IVA windows remain untouched.
+`BPNPStaticMeshBaker` executes once during Flight `OnStartFinished` when `bakeStaticMeshes` is enabled on `ModuleBPNPWeld` with `3` or more parts, `ModuleBPNPEngineCluster` with `4` or more engines (rigid non-gimbal/non-emissive sub-meshes only), non-engine `ModuleBPNPSymmetryMerge` with `2` or more parts, and `ModuleBPNPRcsArray` with more than `1` block. On Crewed and Probe Anchor-Only welds, baking touches only absorbed passive slots so IVA windows and probe blinkers remain untouched.
 
-Readable, positive-determinant static meshes group by exact material, shadow casting, shadow receiving, and layer into `60,000`-vertex `UInt16` chunks, upload with `markNoLongerReadable: true` to free system RAM, disable original `MeshRenderer`s while leaving colliders active, and destroy runtime meshes explicitly in `OnDestroy` to prevent VRAM leaks.
+Readable, positive-determinant static meshes group by exact material, shadow casting, shadow receiving, and layer into `60,000`-vertex `UInt16` chunks, upload with `markNoLongerReadable: true` to free system RAM (automatically keeping meshes CPU-readable when `FerramAerospaceResearch` / `FARRedux` is detected so voxelization reads the combined hull cleanly), disable original `MeshRenderer`s while leaving colliders active, and destroy runtime meshes explicitly in `OnDestroy` to prevent VRAM leaks.
 
 ### Difficulty Options performance guards
 

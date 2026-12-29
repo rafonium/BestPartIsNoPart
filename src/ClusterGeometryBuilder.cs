@@ -95,6 +95,79 @@ namespace BestPartIsNoPart
             return Mathf.Clamp(diameter, 0.15f, 15f);
         }
 
+        /// <summary>
+        /// Measures the parent part's world-space horizontal diameter right near the plane where
+        /// <paramref name="childPart"/> attaches (accurately reads the narrow end of tapered adapters
+        /// as well as straight tanks and thrust plates, independent of TweakScale).
+        /// </summary>
+        public static float MeasureAttachmentPlaneDiameter(Part parentPart, Part childPart)
+        {
+            if (parentPart == null || childPart == null) return -1f;
+            Transform parentModel = FindModelRoot(parentPart) ?? parentPart.transform;
+            HashSet<string> parentShrouds = CollectShroudTransformNames(parentPart);
+
+            // Determine attachment plane in childPart's world-aligned coordinate frame (Y = nozzle axis)
+            Vector3 attachWorld = childPart.transform.position;
+            AttachNode sharedNode = parentPart.FindAttachNodeByPart(childPart);
+            if (sharedNode != null)
+                attachWorld = parentPart.transform.TransformPoint(sharedNode.position);
+
+            Vector3 axisUp = childPart.transform.up;
+            Vector3 axisRight = childPart.transform.right;
+            Vector3 axisFwd = childPart.transform.forward;
+
+            // 1. Try precise near-plane vertex slice (+/- 0.45 m along axis) on readable parent meshes
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minZ = float.MaxValue, maxZ = float.MinValue;
+            int sliceHits = 0;
+
+            var mfs = parentModel.GetComponentsInChildren<MeshFilter>(false);
+            for (int i = 0; i < mfs.Length; i++)
+            {
+                MeshFilter mf = mfs[i];
+                if (mf == null || mf.sharedMesh == null || !mf.sharedMesh.isReadable) continue;
+                var mr = mf.GetComponent<MeshRenderer>();
+                if (mr == null || !mr.enabled) continue;
+                if (IsExcludedFromBounds(mf.transform, parentModel, parentShrouds)) continue;
+
+                Mesh mesh = mf.sharedMesh;
+                Vector3[] verts = mesh.vertices;
+                if (verts == null || verts.Length == 0) continue;
+
+                Matrix4x4 l2w = mf.transform.localToWorldMatrix;
+                int step = verts.Length > 2000 ? Mathf.Max(1, verts.Length / 1000) : 1;
+                for (int v = 0; v < verts.Length; v += step)
+                {
+                    Vector3 wp = l2w.MultiplyPoint3x4(verts[v]);
+                    Vector3 rel = wp - attachWorld;
+                    float dy = Vector3.Dot(rel, axisUp);
+                    if (dy < -0.45f || dy > 0.65f) continue;
+
+                    float rx = Vector3.Dot(rel, axisRight);
+                    float rz = Vector3.Dot(rel, axisFwd);
+                    if (rx < minX) minX = rx;
+                    if (rx > maxX) maxX = rx;
+                    if (rz < minZ) minZ = rz;
+                    if (rz > maxZ) maxZ = rz;
+                    sliceHits++;
+                }
+            }
+
+            if (sliceHits >= 4)
+            {
+                float dSlice = Mathf.Max(maxX - minX, maxZ - minZ);
+                if (!float.IsNaN(dSlice) && !float.IsInfinity(dSlice) && dSlice >= 0.35f)
+                    return Mathf.Clamp(dSlice, 0.35f, 30f);
+            }
+
+            // 2. Fallback: full parent diameter scaled to world space
+            float localD = MeasureAutoDiameter(parentPart, parentModel, parentShrouds);
+            Vector3 lossy = parentModel.lossyScale;
+            float horizScale = Mathf.Max(Mathf.Abs(lossy.x), Mathf.Abs(lossy.z));
+            if (horizScale < 0.01f) horizScale = 1f;
+            return Mathf.Clamp(localD * horizScale, 0.35f, 30f);
+        }
+
         private static bool IsExcludedFromBounds(Transform t, Transform stopAt, HashSet<string> shroudNames)
         {
             Transform cur = t;
