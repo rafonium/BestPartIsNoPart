@@ -100,6 +100,7 @@ namespace BestPartIsNoPart
         private readonly List<Part> _selectedList = new List<Part>(32);
         private readonly HashSet<Part> _selectedSet = new HashSet<Part>();
         private readonly HashSet<Part> _highlightedParts = new HashSet<Part>();
+        private readonly List<Part> _highlightScratch = new List<Part>(32);
         private Part _hoveredPart;
         private string _hoverReason = string.Empty;
         private bool _hoverEligible;
@@ -1762,10 +1763,13 @@ namespace BestPartIsNoPart
 
         private void RefreshAllHighlights()
         {
+            _highlightScratch.Clear();
             foreach (Part p in _highlightedParts)
-            {
-                if (p != null) ApplyPartHighlight(p);
-            }
+                if (p != null) _highlightScratch.Add(p);
+
+            for (int i = 0; i < _highlightScratch.Count; i++)
+                ApplyPartHighlight(_highlightScratch[i]);
+
             for (int i = 0; i < _selectedList.Count; i++)
             {
                 if (_selectedList[i] != null) ApplyPartHighlight(_selectedList[i]);

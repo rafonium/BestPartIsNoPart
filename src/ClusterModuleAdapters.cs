@@ -22,6 +22,8 @@ namespace BestPartIsNoPart
         public static MethodInfo TsCalculateCostAndMass;
         public static MethodInfo TsCallHandlers;
         public static MethodInfo TsOnStartApplyScale;
+        public static PropertyInfo TsHandlersProp;
+        public static MethodInfo TsWaterfallInitPostfix;
 
         // B9PartSwitch
         public static Type B9PartSwitchType;
@@ -157,7 +159,12 @@ namespace BestPartIsNoPart
                 TsCalculateCostAndMass = TweakScaleType.GetMethod("CalculateCostAndMass", any, null, new[] { typeof(bool) }, null);
                 TsCallHandlers = TweakScaleType.GetMethod("CallHandlers", any);
                 TsOnStartApplyScale = TweakScaleType.GetMethod("OnStart_ApplyScale", any);
+                TsHandlersProp = TweakScaleType.GetProperty("Handlers", any);
             }
+
+            Type tsWfInit = AccessTools.TypeByName("TweakScale.Waterfall.TweakScaleWaterfallHarmonyPatching+ModuleWaterfallFX_Initialize");
+            if (tsWfInit != null)
+                TsWaterfallInitPostfix = tsWfInit.GetMethod("Postfix", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
 
             // B9PartSwitch
             B9PartSwitchType = AccessTools.TypeByName("B9PartSwitch.ModuleB9PartSwitch");

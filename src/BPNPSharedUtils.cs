@@ -1700,6 +1700,11 @@ namespace BestPartIsNoPart
                 ModuleRCS rcs = rcsList[i];
                 if (rcs == null) continue;
 
+                // Defensive guard: runtime-added ModuleRCS components have thrustForces == null until initialized
+                if (rcs.thrustForces == null) rcs.thrustForces = Array.Empty<float>();
+                if (rcs.thrusterTransforms == null) rcs.thrusterTransforms = new List<Transform>();
+                if (rcs.thrusterFX == null) rcs.thrusterFX = new List<FXGroup>();
+
                 // Clean up legacy stock ModuleRCS (non-ModuleRCSFX) instantiated particle prefabs before re-scanning
                 if (!(rcs is ModuleRCSFX) && rcs.thrusterFX != null && rcs.thrusterFX.Count > 0)
                 {

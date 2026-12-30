@@ -2237,10 +2237,27 @@ namespace BestPartIsNoPart
             SoftInterop.EnsureInitialized();
             if (SoftInterop.WaterfallModuleType == null) return null;
 
-            // 1. Prefer live prefab ModuleWaterfallFX.config (contains exact post-MM controllers & templates!)
-            Part prefab = srcPart.partInfo.partPrefab;
+            // 1. Prefer live srcPart ModuleWaterfallFX.config (captures B9PartSwitch subtype overrides),
+            //    then fall back to prefab ModuleWaterfallFX.config (exact post-MM controllers & templates!)
             ConfigNode fallback = null;
-            if (prefab != null && SoftInterop.WfConfig != null)
+            if (SoftInterop.WfConfig != null)
+            {
+                for (int i = 0; i < srcPart.Modules.Count; i++)
+                {
+                    PartModule pm = srcPart.Modules[i];
+                    if (pm == null || !SoftInterop.WaterfallModuleType.IsAssignableFrom(pm.GetType())) continue;
+                    ConfigNode cfg = SoftInterop.WfConfig.GetValue(pm) as ConfigNode;
+                    if (cfg == null) continue;
+                    if (WaterfallNodeMatchesRcs(cfg, origThrusterTf, out bool exact))
+                    {
+                        if (exact) return cfg;
+                        if (fallback == null) fallback = cfg;
+                    }
+                }
+            }
+
+            Part prefab = srcPart.partInfo.partPrefab;
+            if (fallback == null && prefab != null && SoftInterop.WfConfig != null)
             {
                 for (int i = 0; i < prefab.Modules.Count; i++)
                 {
@@ -2429,6 +2446,13 @@ namespace BestPartIsNoPart
                     found = added as ModuleRCS;
                     if (found != null)
                     {
+                        // CRITICAL: ModuleRCS.thrustForces is NOT initialized by OnAwake() (Unity only populates it
+                        // to float[0] when deserializing from a prefab). Without this, ModuleRCS.FindThrusters() throws
+                        // NullReferenceException on `if (thrustForces.Length != count)` and FixedUpdate never fires!
+                        if (found.thrustForces == null) found.thrustForces = Array.Empty<float>();
+                        if (found.thrusterTransforms == null) found.thrusterTransforms = new List<Transform>();
+                        if (found.thrusterFX == null) found.thrusterFX = new List<FXGroup>();
+
                         found.stagingEnabled = false;
                         if (grp.ActionGroupMask != KSPActionGroup.None)
                         {
@@ -2451,7 +2475,12 @@ namespace BestPartIsNoPart
                 }
 
                 if (found != null)
+                {
+                    if (found.thrustForces == null) found.thrustForces = Array.Empty<float>();
+                    if (found.thrusterTransforms == null) found.thrusterTransforms = new List<Transform>();
+                    if (found.thrusterFX == null) found.thrusterFX = new List<FXGroup>();
                     _spawnedRcsModules.Add(found);
+                }
             }
         }
 

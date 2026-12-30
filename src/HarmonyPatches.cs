@@ -133,6 +133,15 @@ namespace BestPartIsNoPart
                     harmony.Patch(SoftInterop.WfInitialize, postfix: wfPostfix);
                 }
 
+                // 5b. Guard TweakScale_Waterfall's Postfix against NullReferenceException when tweakScale.Handlers is null
+                //     (occurs when BPNP attaches a dynamic ModuleWaterfallFX onto an unscaled host part that has TweakScale!)
+                if (SoftInterop.TsWaterfallInitPostfix != null && SoftInterop.TweakScaleType != null && SoftInterop.TsHandlersProp != null)
+                {
+                    harmony.Patch(
+                        SoftInterop.TsWaterfallInitPostfix,
+                        prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(TweakScaleWaterfall_Postfix_Guard)));
+                }
+
                 // 6. ModuleDeployablePart Extend/Retract/breakPanels + SolarPanel.CalculateTrackingLOS (Phase 2 Deployable Arrays)
                 MethodInfo depExtend = AccessTools.Method(typeof(ModuleDeployablePart), nameof(ModuleDeployablePart.Extend), Type.EmptyTypes);
                 if (depExtend != null)
@@ -292,6 +301,30 @@ namespace BestPartIsNoPart
             {
                 Debug.LogWarning("[BestPartIsNoPart] Waterfall_Initialize_Postfix error: " + ex.Message);
             }
+        }
+
+        private static bool TweakScaleWaterfall_Postfix_Guard(object __0)
+        {
+            if (!(__0 is PartModule wfMod) || wfMod.part == null) return false;
+            try
+            {
+                PartModuleList mods = wfMod.part.Modules;
+                if (mods == null) return false;
+                for (int i = 0; i < mods.Count; i++)
+                {
+                    PartModule pm = mods[i];
+                    if (pm != null && SoftInterop.TweakScaleType.IsAssignableFrom(pm.GetType()))
+                    {
+                        object handlers = SoftInterop.TsHandlersProp.GetValue(pm, null);
+                        return handlers != null;
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+            return true;
         }
 
         private static void ModuleEngines_UpdateThrottle_Postfix(ModuleEngines __instance)
