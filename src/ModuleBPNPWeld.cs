@@ -21,6 +21,8 @@ namespace BestPartIsNoPart
         private const string GroupTitle = "Part Weld";
         private const string SlotPrefix = "BPNP_WELD_";
         private const string WeldDataNodeName = "BPNP_WELD_DATA";
+        private const string AbsorbedShModuleId = "bpnp_sh_tank";
+        private const string AbsorbedCryoModuleId = "bpnp_sh_cryo";
 
         internal sealed class WeldedPartRecord
         {
@@ -51,6 +53,7 @@ namespace BestPartIsNoPart
         {
             public int WeldSlotIndex;
             public string OrigThrusterTransformName = "RCSthruster";
+            public string OrigFxTransformName = string.Empty;
         }
 
         internal sealed class RcsGroupRecord
@@ -59,6 +62,7 @@ namespace BestPartIsNoPart
             public string SpecSignature = string.Empty;
             public string ModuleTypeName = "ModuleRCSFX";
             public string ThrusterTransformName = "BPNP_RCS_G0";
+            public string FxTransformName = string.Empty;
             public string RunningEffectName = "bpnp_rcs_fx_0";
             public KSPActionGroup ActionGroupMask = KSPActionGroup.None;
             public ConfigNode RcsModuleConfig;
@@ -202,6 +206,13 @@ namespace BestPartIsNoPart
         private readonly Dictionary<long, Material> _depthMaskBodyMatCache = new Dictionary<long, Material>(4);
         private Material _sharedDepthMaskMat;
 
+        // Dynamically absorbed SystemHeat & CryoTank modules (when Anchor lacks native ones, e.g. Command/Probe Cores)
+        private ConfigNode _absorbedSystemHeatConfig;
+        private ConfigNode _absorbedCryoConfig;
+        private string _absorbedCryoTypeName = string.Empty;
+        private PartModule _spawnedSystemHeatModule;
+        private PartModule _spawnedCryoModule;
+
         private readonly List<LockedFieldState> _lockedFields = new List<LockedFieldState>(6);
         private readonly List<LockedEventState> _lockedEvents = new List<LockedEventState>(4);
         private List<BaseResourceRecord> _preExternalResources;
@@ -223,6 +234,9 @@ namespace BestPartIsNoPart
         internal bool HasAbsorbedRw => absorbedRwPitch > 1e-4f || absorbedRwYaw > 1e-4f || absorbedRwRoll > 1e-4f;
         internal bool HasAbsorbedGen => absorbedGenEcRate > 1e-5f;
         internal bool HasAbsorbedRcs => _rcsGroups.Count > 0;
+        internal bool HasAbsorbedSystemHeat => _absorbedSystemHeatConfig != null;
+        internal bool HasAbsorbedCryoTank => _absorbedCryoConfig != null && !string.IsNullOrEmpty(_absorbedCryoTypeName);
+        internal ConfigNode AbsorbedCryoConfigForInterop => _absorbedCryoConfig;
         internal int AbsorbedRcsGroupCount => _rcsGroups.Count;
         internal int AbsorbedRcsPartCount
         {
@@ -258,6 +272,9 @@ namespace BestPartIsNoPart
             _baseResources.Clear();
             _extSurfaceBinds.Clear();
             _rcsGroups.Clear();
+            _absorbedSystemHeatConfig = null;
+            _absorbedCryoConfig = null;
+            _absorbedCryoTypeName = string.Empty;
 
             ConfigNode data = node.GetNode(WeldDataNodeName);
             if (data == null)
@@ -313,6 +330,7 @@ namespace BestPartIsNoPart
                     SpecSignature = rn.GetValue("sig") ?? string.Empty,
                     ModuleTypeName = rn.GetValue("modType") ?? "ModuleRCSFX",
                     ThrusterTransformName = rn.GetValue("tfName") ?? ("BPNP_RCS_G" + gid),
+                    FxTransformName = rn.GetValue("fxTfName") ?? string.Empty,
                     RunningEffectName = rn.GetValue("fxName") ?? ("bpnp_rcs_fx_" + gid),
                     ActionGroupMask = agMask,
                     RcsModuleConfig = rn.GetNode("RCS_CFG")?.CreateCopy(),
@@ -327,7 +345,8 @@ namespace BestPartIsNoPart
                     grp.Bindings.Add(new RcsSlotBinding
                     {
                         WeldSlotIndex = ParseInt(bn, "slot", -1),
-                        OrigThrusterTransformName = bn.GetValue("origTf") ?? "RCSthruster"
+                        OrigThrusterTransformName = bn.GetValue("origTf") ?? "RCSthruster",
+                        OrigFxTransformName = bn.GetValue("origFxTf") ?? string.Empty
                     });
                 }
 
@@ -393,16 +412,35 @@ namespace BestPartIsNoPart
                 }
             }
 
+            ConfigNode shNode = data.GetNode("ABSORBED_SH");
+            if (shNode != null)
+            {
+                _absorbedSystemHeatConfig = shNode.CreateCopy();
+                _absorbedSystemHeatConfig.name = "MODULE";
+                if (!_absorbedSystemHeatConfig.HasValue("name"))
+                    _absorbedSystemHeatConfig.AddValue("name", "ModuleSystemHeat");
+            }
+
+            ConfigNode cryoNode = data.GetNode("ABSORBED_CRYO");
+            if (cryoNode != null)
+            {
+                _absorbedCryoConfig = cryoNode.CreateCopy();
+                _absorbedCryoConfig.name = "MODULE";
+                _absorbedCryoTypeName = _absorbedCryoConfig.GetValue("name") ?? string.Empty;
+            }
+
             isWelded = _weldedParts.Count > 0;
             weldedPartCount = _weldedParts.Count + 1;
 
-            // Restore synthetic AttachNodes and absorbed ModuleRCSFX modules immediately during OnLoad so
-            // ProtoPartSnapshot & ShipConstruct link attach nodes AND match trailing ModuleRCSFX indices 1:1!
+            // Restore synthetic AttachNodes and absorbed dynamic modules immediately during OnLoad so
+            // ProtoPartSnapshot & ShipConstruct link attach nodes AND initialize SystemHeat/Cryo/RCS cleanly!
             if (isWelded && part != null)
             {
                 EnsureSyntheticAttachNodesPresent();
                 if (_rcsGroups.Count > 0 && (HighLogic.LoadedSceneIsEditor || HighLogic.LoadedSceneIsFlight))
                     EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: false);
+                if ((HasAbsorbedSystemHeat || HasAbsorbedCryoTank) && (HighLogic.LoadedSceneIsEditor || HighLogic.LoadedSceneIsFlight))
+                    EnsureAbsorbedThermalModulesAttached(startImmediatelyInEditor: false);
             }
         }
 
@@ -412,6 +450,7 @@ namespace BestPartIsNoPart
             if (!IsWelded) return;
 
             SyncLiveRcsModulesToGroups();
+            SyncLiveThermalModulesToRecords();
 
             ConfigNode data = node.AddNode(WeldDataNodeName);
 
@@ -453,6 +492,7 @@ namespace BestPartIsNoPart
                 if (!string.IsNullOrEmpty(g.SpecSignature)) rn.AddValue("sig", g.SpecSignature);
                 rn.AddValue("modType", g.ModuleTypeName);
                 rn.AddValue("tfName", g.ThrusterTransformName);
+                if (!string.IsNullOrEmpty(g.FxTransformName)) rn.AddValue("fxTfName", g.FxTransformName);
                 rn.AddValue("fxName", g.RunningEffectName);
                 if (g.ActionGroupMask != KSPActionGroup.None) rn.AddValue("agMask", (int)g.ActionGroupMask);
                 if (g.RcsModuleConfig != null)
@@ -478,7 +518,23 @@ namespace BestPartIsNoPart
                     ConfigNode bn = rn.AddNode("BIND");
                     bn.AddValue("slot", g.Bindings[b].WeldSlotIndex);
                     bn.AddValue("origTf", g.Bindings[b].OrigThrusterTransformName);
+                    if (!string.IsNullOrEmpty(g.Bindings[b].OrigFxTransformName))
+                        bn.AddValue("origFxTf", g.Bindings[b].OrigFxTransformName);
                 }
+            }
+
+            if (_absorbedSystemHeatConfig != null)
+            {
+                ConfigNode shCopy = _absorbedSystemHeatConfig.CreateCopy();
+                shCopy.name = "ABSORBED_SH";
+                data.AddNode(shCopy);
+            }
+
+            if (_absorbedCryoConfig != null && !string.IsNullOrEmpty(_absorbedCryoTypeName))
+            {
+                ConfigNode cryoCopy = _absorbedCryoConfig.CreateCopy();
+                cryoCopy.name = "ABSORBED_CRYO";
+                data.AddNode(cryoCopy);
             }
 
             for (int i = 0; i < _syntheticNodes.Count; i++)
@@ -551,6 +607,8 @@ namespace BestPartIsNoPart
                     EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: false);
                     EnsureAbsorbedRcsEffectsLoaded();
                 }
+                if (HasAbsorbedSystemHeat || HasAbsorbedCryoTank)
+                    EnsureAbsorbedThermalModulesAttached(startImmediatelyInEditor: false);
                 ApplySystemHeatVolumeBonus();
                 part.CoMOffset = weldedCoMOffset;
                 ApplyWeldedVariantLock(true);
@@ -750,6 +808,7 @@ namespace BestPartIsNoPart
                         SpecSignature = g.SpecSignature,
                         ModuleTypeName = g.ModuleTypeName,
                         ThrusterTransformName = g.ThrusterTransformName,
+                        FxTransformName = g.FxTransformName,
                         RunningEffectName = g.RunningEffectName,
                         ActionGroupMask = g.ActionGroupMask,
                         RcsModuleConfig = g.RcsModuleConfig?.CreateCopy(),
@@ -761,11 +820,19 @@ namespace BestPartIsNoPart
                         gc.Bindings.Add(new RcsSlotBinding
                         {
                             WeldSlotIndex = g.Bindings[b].WeldSlotIndex,
-                            OrigThrusterTransformName = g.Bindings[b].OrigThrusterTransformName
+                            OrigThrusterTransformName = g.Bindings[b].OrigThrusterTransformName,
+                            OrigFxTransformName = g.Bindings[b].OrigFxTransformName
                         });
                     }
                     copy._rcsGroups.Add(gc);
                 }
+                copy._absorbedSystemHeatConfig = _absorbedSystemHeatConfig?.CreateCopy();
+                copy._absorbedCryoConfig = _absorbedCryoConfig?.CreateCopy();
+                copy._absorbedCryoTypeName = _absorbedCryoTypeName ?? string.Empty;
+                copy._spawnedSystemHeatModule = null;
+                copy._spawnedCryoModule = null;
+                if (copy.HasAbsorbedSystemHeat || copy.HasAbsorbedCryoTank)
+                    copy.RebindAbsorbedThermalModulesAfterCopy();
                 copy._syntheticNodes.Clear();
                 for (int i = 0; i < _syntheticNodes.Count; i++)
                 {
@@ -1020,14 +1087,14 @@ namespace BestPartIsNoPart
                 }
                 bool isRcsPart = BPNPPartSafety.IsAbsorbableRcsPart(absorbedBfs[i], out _);
                 if (!isRcsPart)
-                {
                     allAbsorbedAreRcs = false;
-                    if (!BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeld(part, absorbedBfs[i], out string cryoErr))
-                    {
-                        error = cryoErr ?? "Cryo/SystemHeat incompatibility.";
-                        return false;
-                    }
-                }
+            }
+
+            if (!allAbsorbedAreRcs &&
+                !BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeldBatch(part, absorbedBfs, out string cryoErr))
+            {
+                error = cryoErr ?? "Cryo/SystemHeat incompatibility.";
+                return false;
             }
 
             if (allAbsorbedAreRcs)
@@ -1076,11 +1143,16 @@ namespace BestPartIsNoPart
                 }
             }
 
-            // 2. Capture all absorbed part specs, mass, cost, CoM, visual diffs, RCS/DepthMask, and ORIG_PART snapshots
+            // 2. Capture all absorbed part specs, mass, cost, CoM, visual diffs, RCS/DepthMask, SystemHeat/Cryo, and ORIG_PART snapshots
             _weldedParts.Clear();
             _syntheticNodes.Clear();
             _extSurfaceBinds.Clear();
             _rcsGroups.Clear();
+            _absorbedSystemHeatConfig = null;
+            _absorbedCryoConfig = null;
+            _absorbedCryoTypeName = string.Empty;
+
+            CaptureAbsorbedThermalConfigs(absorbedBfs, out float nativeAddedShVol);
 
             Quaternion invAnchorRot = Quaternion.Inverse(part.transform.rotation);
             float anchorDryMass = GetPartDryMass(part);
@@ -1092,7 +1164,6 @@ namespace BestPartIsNoPart
             float sumAddedCost = 0f;
             float sumRwPitch = 0f, sumRwYaw = 0f, sumRwRoll = 0f, sumRwEc = 0f, maxRwSpeed = 30f;
             float sumGenEc = 0f;
-            float sumShVol = 0f;
             bool allPhysicslessOrRcs = true;
 
             // Track external child reparenting work so we mutate hierarchy cleanly after snapshots!
@@ -1174,9 +1245,6 @@ namespace BestPartIsNoPart
                     string zTag = (rcsZoneTags != null && rcsZoneTags.TryGetValue(p, out string z)) ? z : string.Empty;
                     ExtractRcsSpecsForPart(p, i, tsScale, zTag);
                 }
-
-                if (SoftInterop.TryGetSystemHeatInfo(p, out _, out float pShVol, out _))
-                    sumShVol += Mathf.Max(0f, pShVol);
 
                 sumAddedDry += pDry;
                 sumAddedCost += pFullCost;
@@ -1358,7 +1426,7 @@ namespace BestPartIsNoPart
             absorbedRwEnabled = true;
             absorbedRwAuthorityPct = 100f;
             absorbedGenEcRate = sumGenEc;
-            addedSystemHeatVolume = sumShVol;
+            addedSystemHeatVolume = nativeAddedShVol;
             _rwInputVec = Vector3.zero;
             weldedCoMOffset = totalMassSum > 1e-6 ? (weightedCoMSum / (float)totalMassSum) : _baseCoMOffset;
             part.CoMOffset = weldedCoMOffset;
@@ -1368,6 +1436,8 @@ namespace BestPartIsNoPart
             {
                 if (_rcsGroups.Count > 0)
                     EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: false);
+                if (HasAbsorbedSystemHeat || HasAbsorbedCryoTank)
+                    EnsureAbsorbedThermalModulesAttached(startImmediatelyInEditor: false);
             }
             else
             {
@@ -1379,6 +1449,8 @@ namespace BestPartIsNoPart
                     EnsureAbsorbedRcsEffectsLoaded();
                     RefreshSpawnedRcsModules(reinitWaterfall: false);
                 }
+                if (HasAbsorbedSystemHeat || HasAbsorbedCryoTank)
+                    EnsureAbsorbedThermalModulesAttached(startImmediatelyInEditor: HighLogic.LoadedSceneIsEditor);
                 ApplyWeldedVariantLock(true);
                 UpdateFixedUpdateEnabled();
 
@@ -1656,9 +1728,11 @@ namespace BestPartIsNoPart
             var synNodeIds = new List<string>(_syntheticNodes.Count);
             for (int i = 0; i < _syntheticNodes.Count; i++) synNodeIds.Add(_syntheticNodes[i].Id);
 
-            // Clear welded meshes, absorbed RCS/Waterfall modules, and synthetic nodes on Anchor
+            // Clear welded meshes, absorbed RCS/Waterfall/Thermal modules, stale RCS effects, and synthetic nodes on Anchor
             RemoveSpawnedRcsModules();
+            ClearLoadedAbsorbedRcsEffects();
             ClearSpawnedWaterfallComponents();
+            RemoveSpawnedThermalModules();
             ClearWeldedGeometry();
             for (int i = 0; i < synNodeIds.Count; i++)
             {
@@ -1678,6 +1752,9 @@ namespace BestPartIsNoPart
             _baseResources.Clear();
             _extSurfaceBinds.Clear();
             _rcsGroups.Clear();
+            _absorbedSystemHeatConfig = null;
+            _absorbedCryoConfig = null;
+            _absorbedCryoTypeName = string.Empty;
             isWelded = false;
             weldedPartCount = 1;
             addedDryMass = 0f;
@@ -1818,17 +1895,25 @@ namespace BestPartIsNoPart
         {
             if (_baseShVolCaptured || part == null) return;
             Part prefab = part.partInfo != null ? part.partInfo.partPrefab : null;
-            if (prefab != null && SoftInterop.TryGetSystemHeatInfo(prefab, out _, out float prefVol, out _))
+            if (prefab != null && SoftInterop.TryGetSystemHeatInfo(prefab, out _, out float prefVol, out string prefMid, out _, out _, out _, out _, out _) &&
+                !string.Equals(prefMid, AbsorbedShModuleId, StringComparison.Ordinal))
+            {
                 _baseSystemHeatVolume = prefVol;
-            else if (SoftInterop.TryGetSystemHeatInfo(part, out _, out float liveVol, out _))
+            }
+            else if (SoftInterop.TryGetSystemHeatInfo(part, out _, out float liveVol, out string liveMid, out _, out _, out _, out _, out _) &&
+                     !string.Equals(liveMid, AbsorbedShModuleId, StringComparison.Ordinal))
+            {
                 _baseSystemHeatVolume = liveVol;
+            }
             _baseShVolCaptured = true;
         }
 
         private void ApplySystemHeatVolumeBonus()
         {
-            if (part == null || !_baseShVolCaptured) return;
-            if (SoftInterop.TryGetSystemHeatInfo(part, out _, out _, out PartModule shMod) && shMod != null && SoftInterop.ShVolume != null)
+            if (part == null || !_baseShVolCaptured || _baseSystemHeatVolume <= 0f) return;
+            if (SoftInterop.TryGetSystemHeatInfo(part, out _, out _, out string mid, out _, out _, out _, out _, out PartModule shMod) &&
+                shMod != null && SoftInterop.ShVolume != null &&
+                !string.Equals(mid, AbsorbedShModuleId, StringComparison.Ordinal))
             {
                 float targetVol = _baseSystemHeatVolume + (IsWelded ? Mathf.Max(0f, addedSystemHeatVolume) : 0f);
                 if (targetVol > 0f)
@@ -2043,6 +2128,7 @@ namespace BestPartIsNoPart
 
                 ConfigNode srcFxNode = FindSourceEffectNode(srcPart, origRunFx);
                 ConfigNode srcWfNode = FindSourceWaterfallNodeForRcs(srcPart, origTf);
+                string origFxTf = FindDistinctWaterfallFxTransform(srcPart, srcWfNode, origTf);
 
                 ConfigNode rawRcsCfg = BuildRcsConfigNode(srcRcs, out string baseSpecSig, out KSPActionGroup agMask);
                 string fxSig = BuildFxAndWaterfallSignature(srcFxNode, srcWfNode, tsFactor);
@@ -2067,13 +2153,15 @@ namespace BestPartIsNoPart
                     target.Bindings.Add(new RcsSlotBinding
                     {
                         WeldSlotIndex = weldSlotIdx,
-                        OrigThrusterTransformName = origTf
+                        OrigThrusterTransformName = origTf,
+                        OrigFxTransformName = origFxTf
                     });
                     continue;
                 }
 
                 int gid = GetNextRcsGroupId();
                 string nsTf = "BPNP_RCS_G" + gid;
+                string nsFxTf = string.IsNullOrEmpty(origFxTf) ? string.Empty : ("BPNP_RCS_FX_G" + gid);
                 string nsFx = "bpnp_rcs_fx_" + gid;
                 string modType = isRcsFx ? "ModuleRCSFX" : "ModuleRCS";
 
@@ -2093,7 +2181,7 @@ namespace BestPartIsNoPart
 
                 ConfigNode patchedWf = null;
                 if (srcWfNode != null)
-                    patchedWf = BuildPatchedWaterfallConfig(srcWfNode, gid, origTf, nsTf, tsFactor);
+                    patchedWf = BuildPatchedWaterfallConfig(srcWfNode, gid, origTf, nsTf, origFxTf, nsFxTf, tsFactor);
 
                 var grp = new RcsGroupRecord
                 {
@@ -2101,6 +2189,7 @@ namespace BestPartIsNoPart
                     SpecSignature = fullSig,
                     ModuleTypeName = modType,
                     ThrusterTransformName = nsTf,
+                    FxTransformName = nsFxTf,
                     RunningEffectName = nsFx,
                     ActionGroupMask = agMask,
                     RcsModuleConfig = rawRcsCfg,
@@ -2110,10 +2199,26 @@ namespace BestPartIsNoPart
                 grp.Bindings.Add(new RcsSlotBinding
                 {
                     WeldSlotIndex = weldSlotIdx,
-                    OrigThrusterTransformName = origTf
+                    OrigThrusterTransformName = origTf,
+                    OrigFxTransformName = origFxTf
                 });
                 _rcsGroups.Add(grp);
             }
+        }
+
+        private static string FindDistinctWaterfallFxTransform(Part srcPart, ConfigNode srcWfNode, string origTf)
+        {
+            if (srcPart == null || srcWfNode == null) return string.Empty;
+            ConfigNode[] tmpls = srcWfNode.GetNodes("TEMPLATE");
+            for (int i = 0; i < tmpls.Length; i++)
+            {
+                string parentTf = tmpls[i].GetValue("overrideParentTransform");
+                if (string.IsNullOrEmpty(parentTf) || string.Equals(parentTf, origTf, StringComparison.Ordinal))
+                    continue;
+                if (srcPart.FindModelTransform(parentTf) != null)
+                    return parentTf;
+            }
+            return string.Empty;
         }
 
         private static ConfigNode BuildRcsConfigNode(ModuleRCS rcs, out string specSig, out KSPActionGroup actionMask)
@@ -2360,7 +2465,14 @@ namespace BestPartIsNoPart
                 PatchTransformNamesRecursive(node.nodes[i], origTf, newTf);
         }
 
-        private static ConfigNode BuildPatchedWaterfallConfig(ConfigNode srcWf, int groupId, string origTf, string newTf, float tsFactor)
+        private static ConfigNode BuildPatchedWaterfallConfig(
+            ConfigNode srcWf,
+            int groupId,
+            string origTf,
+            string newTf,
+            string origFxTf,
+            string newFxTf,
+            float tsFactor)
         {
             ConfigNode copy = srcWf.CreateCopy();
             copy.name = "MODULE";
@@ -2376,12 +2488,17 @@ namespace BestPartIsNoPart
                     ctrls[i].SetValue("thrusterTransformName", newTf, createIfNotFound: true);
             }
 
+            bool hasDistinctFxTf = !string.IsNullOrEmpty(origFxTf) && !string.IsNullOrEmpty(newFxTf);
             bool scalePlume = Mathf.Abs(tsFactor - 1f) > 0.005f;
             ConfigNode[] tmpls = copy.GetNodes("TEMPLATE");
             for (int i = 0; i < tmpls.Length; i++)
             {
                 ConfigNode tn = tmpls[i];
-                tn.SetValue("overrideParentTransform", newTf, createIfNotFound: true);
+                string curParent = tn.GetValue("overrideParentTransform");
+                string targetParent = (hasDistinctFxTf && string.Equals(curParent, origFxTf, StringComparison.Ordinal))
+                    ? newFxTf
+                    : newTf;
+                tn.SetValue("overrideParentTransform", targetParent, createIfNotFound: true);
                 if (scalePlume)
                 {
                     if (tn.HasValue("position"))
@@ -2396,7 +2513,9 @@ namespace BestPartIsNoPart
             {
                 ConfigNode en = effs[i];
                 string pName = en.GetValue("parentName");
-                if (string.IsNullOrEmpty(pName) || string.Equals(pName, origTf, StringComparison.Ordinal))
+                if (hasDistinctFxTf && string.Equals(pName, origFxTf, StringComparison.Ordinal))
+                    en.SetValue("parentName", newFxTf, createIfNotFound: true);
+                else if (string.IsNullOrEmpty(pName) || string.Equals(pName, origTf, StringComparison.Ordinal))
                     en.SetValue("parentName", newTf, createIfNotFound: true);
             }
 
@@ -2573,6 +2692,10 @@ namespace BestPartIsNoPart
                     // Rename ONLY active-variant transforms to grp.ThrusterTransformName; rename inactive-variant
                     // copies (e.g. InternalRCS's 5 unused angle GameObjects) so ModuleRCS.FixedUpdate skips them!
                     RenameRcsTransformsRecursive(slotTf, slotTf, origName, grp.ThrusterTransformName);
+
+                    string origFxName = grp.Bindings[b].OrigFxTransformName;
+                    if (!string.IsNullOrEmpty(origFxName) && !string.IsNullOrEmpty(grp.FxTransformName))
+                        RenameRcsTransformsRecursive(slotTf, slotTf, origFxName, grp.FxTransformName);
                 }
             }
         }
@@ -2620,6 +2743,44 @@ namespace BestPartIsNoPart
                 {
                     Debug.LogWarning("[BestPartIsNoPart] Absorbed RCS LoadEffects warning: " + ex.Message);
                 }
+            }
+        }
+
+        private void ClearLoadedAbsorbedRcsEffects()
+        {
+            _loadedRcsEffectNames.Clear();
+            if (part == null || part.Effects == null) return;
+            SoftInterop.EnsureInitialized();
+            if (SoftInterop.EffectListDict == null) return;
+
+            try
+            {
+                var dict = SoftInterop.EffectListDict.GetValue(part.Effects) as Dictionary<string, List<EffectBehaviour>>;
+                if (dict == null || dict.Count == 0) return;
+
+                var staleKeys = new List<string>(4);
+                foreach (var kv in dict)
+                {
+                    if (kv.Key != null && kv.Key.StartsWith("bpnp_rcs_fx_", StringComparison.Ordinal))
+                        staleKeys.Add(kv.Key);
+                }
+
+                for (int i = 0; i < staleKeys.Count; i++)
+                {
+                    string key = staleKeys[i];
+                    if (dict.TryGetValue(key, out List<EffectBehaviour> fxList) && fxList != null)
+                    {
+                        for (int k = 0; k < fxList.Count; k++)
+                        {
+                            if (fxList[k] != null) UnityEngine.Object.Destroy(fxList[k]);
+                        }
+                    }
+                    dict.Remove(key);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[BestPartIsNoPart] ClearLoadedAbsorbedRcsEffects warning: " + ex.Message);
             }
         }
 
@@ -2769,6 +2930,413 @@ namespace BestPartIsNoPart
                 results.Add(root);
             for (int i = 0; i < root.childCount; i++)
                 CollectNamedTransformsRecursive(root.GetChild(i), targetName, results);
+        }
+
+        #endregion
+
+        #region Absorbed SystemHeat & CryoTank Helpers
+
+        /// <summary>
+        /// Captures SystemHeat and CryoTank configurations from absorbed parts BEFORE they are destroyed.
+        /// - If the Anchor already has a native ModuleSystemHeat, accumulates volume into nativeAddedShVol.
+        /// - If the Anchor lacks ModuleSystemHeat (e.g. Command Pod, Probe Core, Structural Adapter), builds
+        ///   a clean dynamic ModuleSystemHeat ConfigNode summing all absorbed loop volumes.
+        /// - If the Anchor lacks ModuleSystemHeatCryoTank / ModuleCryoTank while absorbed tank(s) have one,
+        ///   extracts the authoritative MODULE ConfigNode (with all unique BOILOFFCONFIG subnodes &amp; live
+        ///   CoolingEnabled state) so SystemHeat &amp; CryoTank PAW + simulation remain 100% functional on Anchor!
+        /// </summary>
+        private void CaptureAbsorbedThermalConfigs(List<Part> absorbedBfs, out float nativeAddedShVol)
+        {
+            nativeAddedShVol = 0f;
+            _absorbedSystemHeatConfig = null;
+            _absorbedCryoConfig = null;
+            _absorbedCryoTypeName = string.Empty;
+
+            if (part == null || absorbedBfs == null || absorbedBfs.Count == 0) return;
+            SoftInterop.EnsureInitialized();
+
+            bool anchorHasNativeSh = SoftInterop.TryGetSystemHeatInfo(
+                part, out _, out _, out string anchorShId, out _, out _, out _, out _, out PartModule anchorShMod) &&
+                anchorShMod != null && !string.Equals(anchorShId, AbsorbedShModuleId, StringComparison.Ordinal);
+
+            bool anchorHasNativeCryo = SoftInterop.TryGetCryoInfo(
+                part, out _, out _, out _, out PartModule anchorCryoMod) &&
+                anchorCryoMod != null && !IsOwnedCryoModule(anchorCryoMod);
+
+            float totalAbsShVol = 0f;
+            int absShCount = 0;
+            int shLoopId = 0;
+            string shCoolant = "default";
+            string shIcon = "Icon_Gears";
+            bool shAllIgnoreTemp = true;
+            int shPriority = 1;
+
+            bool sawShCryo = false;
+            bool sawSimpleCryo = false;
+            bool cryoCoolingEnabled = true;
+            bool cryoCoolingAllowed = true;
+            bool cryoBoiloffOccuring = false;
+            double cryoLastUpdateTime = 0.0;
+            ConfigNode baseCryoCfg = null;
+            var seenFuelNames = new HashSet<string>(StringComparer.Ordinal);
+            var mergedBoiloffNodes = new List<ConfigNode>(4);
+
+            for (int i = 0; i < absorbedBfs.Count; i++)
+            {
+                Part p = absorbedBfs[i];
+                if (p == null) continue;
+
+                if (SoftInterop.TryGetSystemHeatInfo(
+                        p, out int pLoop, out float pVol, out _, out string pCoolant,
+                        out string pIcon, out bool pIgnTemp, out int pPrio, out _))
+                {
+                    if (absShCount == 0)
+                    {
+                        shLoopId = pLoop;
+                        shCoolant = string.IsNullOrEmpty(pCoolant) ? "default" : pCoolant;
+                        shIcon = string.IsNullOrEmpty(pIcon) ? "Icon_Gears" : pIcon;
+                        shPriority = pPrio;
+                    }
+                    if (!pIgnTemp) shAllIgnoreTemp = false;
+                    totalAbsShVol += Mathf.Max(0f, pVol);
+                    absShCount++;
+                }
+
+                if (!anchorHasNativeCryo &&
+                    SoftInterop.TryGetCryoInfo(p, out bool pSimple, out bool pShCryo, out bool pCool, out PartModule pCryoMod) &&
+                    pCryoMod != null)
+                {
+                    string typeName = pShCryo ? "ModuleSystemHeatCryoTank" : (pSimple ? "ModuleCryoTank" : string.Empty);
+                    if (string.IsNullOrEmpty(typeName)) continue;
+
+                    string srcModId = null;
+                    if (pShCryo)
+                    {
+                        if (SoftInterop.ShCryoModuleId != null) srcModId = SoftInterop.ShCryoModuleId.GetValue(pCryoMod) as string;
+                        if (!sawShCryo)
+                        {
+                            sawShCryo = true;
+                            cryoCoolingEnabled = pCool;
+                            if (SoftInterop.ShCryoCoolingAllowed != null && SoftInterop.ShCryoCoolingAllowed.GetValue(pCryoMod) is bool ca)
+                                cryoCoolingAllowed = ca;
+                            if (SoftInterop.ShCryoBoiloffOccuring != null && SoftInterop.ShCryoBoiloffOccuring.GetValue(pCryoMod) is bool bo)
+                                cryoBoiloffOccuring = bo;
+                            if (SoftInterop.ShCryoLastUpdateTime != null && SoftInterop.ShCryoLastUpdateTime.GetValue(pCryoMod) is double lut)
+                                cryoLastUpdateTime = lut;
+                        }
+                    }
+                    else
+                    {
+                        if (SoftInterop.CryoModuleId != null) srcModId = SoftInterop.CryoModuleId.GetValue(pCryoMod) as string;
+                        if (!sawSimpleCryo)
+                        {
+                            sawSimpleCryo = true;
+                            cryoCoolingEnabled = pCool;
+                            if (SoftInterop.CryoCoolingAllowed != null && SoftInterop.CryoCoolingAllowed.GetValue(pCryoMod) is bool ca)
+                                cryoCoolingAllowed = ca;
+                            if (SoftInterop.CryoBoiloffOccuring != null && SoftInterop.CryoBoiloffOccuring.GetValue(pCryoMod) is bool bo)
+                                cryoBoiloffOccuring = bo;
+                            if (SoftInterop.CryoLastUpdateTime != null && SoftInterop.CryoLastUpdateTime.GetValue(pCryoMod) is double lut)
+                                cryoLastUpdateTime = lut;
+                        }
+                    }
+
+                    ConfigNode srcCfg = SoftInterop.FindSourceCryoModuleConfig(p, typeName, srcModId);
+                    if (srcCfg != null)
+                    {
+                        if (baseCryoCfg == null)
+                            baseCryoCfg = srcCfg.CreateCopy();
+
+                        ConfigNode[] bNodes = srcCfg.GetNodes("BOILOFFCONFIG");
+                        for (int b = 0; b < bNodes.Length; b++)
+                        {
+                            string fn = bNodes[b].GetValue("FuelName");
+                            if (!string.IsNullOrEmpty(fn) && seenFuelNames.Add(fn))
+                                mergedBoiloffNodes.Add(bNodes[b].CreateCopy());
+                        }
+                    }
+                }
+            }
+
+            if (absShCount > 0)
+            {
+                if (anchorHasNativeSh)
+                {
+                    nativeAddedShVol = totalAbsShVol;
+                }
+                else
+                {
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+                    var shCfg = new ConfigNode("MODULE");
+                    shCfg.AddValue("name", "ModuleSystemHeat");
+                    shCfg.AddValue("moduleID", AbsorbedShModuleId);
+                    shCfg.AddValue("volume", Mathf.Max(0.1f, totalAbsShVol).ToString("R", inv));
+                    shCfg.AddValue("currentLoopID", shLoopId.ToString(inv));
+                    shCfg.AddValue("coolantName", shCoolant);
+                    shCfg.AddValue("iconName", sawShCryo ? "Icon_Snow" : shIcon);
+                    shCfg.AddValue("ignoreTemperature", (shAllIgnoreTemp && !sawShCryo).ToString());
+                    shCfg.AddValue("priority", shPriority.ToString(inv));
+                    _absorbedSystemHeatConfig = shCfg;
+                }
+            }
+
+            if (!anchorHasNativeCryo && baseCryoCfg != null && (sawShCryo || sawSimpleCryo))
+            {
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                string cryoType = sawShCryo ? "ModuleSystemHeatCryoTank" : "ModuleCryoTank";
+
+                baseCryoCfg.name = "MODULE";
+                baseCryoCfg.SetValue("name", cryoType, createIfNotFound: true);
+                baseCryoCfg.SetValue("moduleID", AbsorbedCryoModuleId, createIfNotFound: true);
+                baseCryoCfg.SetValue("CoolingEnabled", cryoCoolingEnabled.ToString(), createIfNotFound: true);
+                baseCryoCfg.SetValue("CoolingAllowed", cryoCoolingAllowed.ToString(), createIfNotFound: true);
+                baseCryoCfg.SetValue("BoiloffOccuring", cryoBoiloffOccuring.ToString(), createIfNotFound: true);
+                if (cryoLastUpdateTime > 0.0)
+                    baseCryoCfg.SetValue("LastUpdateTime", cryoLastUpdateTime.ToString("R", inv), createIfNotFound: true);
+
+                if (sawShCryo)
+                {
+                    string targetShId = anchorHasNativeSh ? anchorShId : AbsorbedShModuleId;
+                    baseCryoCfg.SetValue("systemHeatModuleID", targetShId, createIfNotFound: true);
+                }
+
+                // Replace BOILOFFCONFIG list with the unified deduplicated set across all absorbed cryo tanks
+                baseCryoCfg.RemoveNodes("BOILOFFCONFIG");
+                for (int b = 0; b < mergedBoiloffNodes.Count; b++)
+                    baseCryoCfg.AddNode(mergedBoiloffNodes[b]);
+
+                _absorbedCryoConfig = baseCryoCfg;
+                _absorbedCryoTypeName = cryoType;
+            }
+        }
+
+        private bool IsOwnedSystemHeatModule(PartModule pm)
+        {
+            if (pm == null || SoftInterop.SystemHeatType == null || SoftInterop.ShModuleId == null) return false;
+            if (!SoftInterop.SystemHeatType.IsAssignableFrom(pm.GetType())) return false;
+            return string.Equals(SoftInterop.ShModuleId.GetValue(pm) as string, AbsorbedShModuleId, StringComparison.Ordinal);
+        }
+
+        private bool IsOwnedCryoModule(PartModule pm)
+        {
+            if (pm == null) return false;
+            Type t = pm.GetType();
+            if (SoftInterop.ShCryoTankType != null && SoftInterop.ShCryoTankType.IsAssignableFrom(t) && SoftInterop.ShCryoModuleId != null)
+                return string.Equals(SoftInterop.ShCryoModuleId.GetValue(pm) as string, AbsorbedCryoModuleId, StringComparison.Ordinal);
+            if (SoftInterop.CryoTankType != null && SoftInterop.CryoTankType.IsAssignableFrom(t) && SoftInterop.CryoModuleId != null)
+                return string.Equals(SoftInterop.CryoModuleId.GetValue(pm) as string, AbsorbedCryoModuleId, StringComparison.Ordinal);
+            return false;
+        }
+
+        /// <summary>
+        /// Idempotently attaches dynamically absorbed ModuleSystemHeat and/or ModuleSystemHeatCryoTank / ModuleCryoTank
+        /// onto this Anchor Part so SystemHeat loop PAW controls, CryoTank cooling PAW controls, SystemHeatOverlay,
+        /// and Flight boiloff/thermal simulation all operate 100% natively!
+        /// </summary>
+        private void EnsureAbsorbedThermalModulesAttached(bool startImmediatelyInEditor)
+        {
+            if (part == null || (!HasAbsorbedSystemHeat && !HasAbsorbedCryoTank)) return;
+            SoftInterop.EnsureInitialized();
+
+            // 1. Attach ModuleSystemHeat FIRST so ModuleSystemHeatCryoTank.Start() resolves heatModule immediately
+            if (HasAbsorbedSystemHeat && SoftInterop.SystemHeatType != null)
+            {
+                PartModule foundSh = null;
+                if (part.Modules != null)
+                {
+                    for (int i = 0; i < part.Modules.Count; i++)
+                    {
+                        if (IsOwnedSystemHeatModule(part.Modules[i]))
+                        {
+                            foundSh = part.Modules[i];
+                            break;
+                        }
+                    }
+                }
+
+                if (foundSh == null)
+                {
+                    ConfigNode cfg = _absorbedSystemHeatConfig.CreateCopy();
+                    cfg.name = "MODULE";
+                    cfg.SetValue("name", "ModuleSystemHeat", createIfNotFound: true);
+                    cfg.SetValue("moduleID", AbsorbedShModuleId, createIfNotFound: true);
+                    try
+                    {
+                        foundSh = part.AddModule(cfg, forceAwake: true);
+                        if (foundSh != null && startImmediatelyInEditor && HighLogic.LoadedSceneIsEditor && SoftInterop.ShStart != null)
+                            SoftInterop.ShStart.Invoke(foundSh, null);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.LogWarning("[BestPartIsNoPart] Absorbed ModuleSystemHeat attach warning: " + ex.Message);
+                    }
+                }
+                _spawnedSystemHeatModule = foundSh;
+            }
+
+            // 2. Attach ModuleSystemHeatCryoTank or SimpleBoiloff.ModuleCryoTank SECOND (with BOILOFFCONFIG already populated!)
+            if (HasAbsorbedCryoTank)
+            {
+                bool isShCryo = string.Equals(_absorbedCryoTypeName, "ModuleSystemHeatCryoTank", StringComparison.Ordinal);
+                Type targetType = isShCryo ? SoftInterop.ShCryoTankType : SoftInterop.CryoTankType;
+                if (targetType != null)
+                {
+                    PartModule foundCryo = null;
+                    if (part.Modules != null)
+                    {
+                        for (int i = 0; i < part.Modules.Count; i++)
+                        {
+                            if (IsOwnedCryoModule(part.Modules[i]))
+                            {
+                                foundCryo = part.Modules[i];
+                                break;
+                            }
+                        }
+                    }
+
+                    if (foundCryo == null)
+                    {
+                        ConfigNode cfg = _absorbedCryoConfig.CreateCopy();
+                        cfg.name = "MODULE";
+                        cfg.SetValue("name", _absorbedCryoTypeName, createIfNotFound: true);
+                        cfg.SetValue("moduleID", AbsorbedCryoModuleId, createIfNotFound: true);
+                        try
+                        {
+                            foundCryo = part.AddModule(cfg, forceAwake: true);
+                            if (foundCryo != null && startImmediatelyInEditor && HighLogic.LoadedSceneIsEditor)
+                            {
+                                System.Reflection.MethodInfo startMethod = isShCryo ? SoftInterop.ShCryoStart : SoftInterop.CryoStart;
+                                startMethod?.Invoke(foundCryo, null);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.LogWarning("[BestPartIsNoPart] Absorbed CryoTank attach warning: " + ex.Message);
+                        }
+                    }
+                    _spawnedCryoModule = foundCryo;
+                }
+            }
+        }
+
+        /// <summary>
+        /// After Alt+Click / symmetry duplication in VAB, Unity's Instantiate clones PartModules without preserving
+        /// private non-serialized BoiloffFuel lists. Rebuild our owned thermal modules cleanly on the copy so
+        /// BoiloffFuel binds to copy.part and ReloadDatabaseNodes() never queries Anchor's prefab!
+        /// </summary>
+        private void RebindAbsorbedThermalModulesAfterCopy()
+        {
+            if (part == null) return;
+            RemoveSpawnedThermalModules();
+            if (HighLogic.LoadedSceneIsEditor || HighLogic.LoadedSceneIsFlight)
+                EnsureAbsorbedThermalModulesAttached(startImmediatelyInEditor: HighLogic.LoadedSceneIsEditor);
+        }
+
+        private void RemoveSpawnedThermalModules()
+        {
+            if (part == null)
+            {
+                _spawnedSystemHeatModule = null;
+                _spawnedCryoModule = null;
+                return;
+            }
+
+            SoftInterop.EnsureInitialized();
+            var toRemove = new List<PartModule>(2);
+            if (part.Modules != null)
+            {
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm == null) continue;
+                    if (pm == _spawnedCryoModule || pm == _spawnedSystemHeatModule ||
+                        IsOwnedCryoModule(pm) || IsOwnedSystemHeatModule(pm))
+                    {
+                        if (!toRemove.Contains(pm)) toRemove.Add(pm);
+                    }
+                }
+            }
+
+            // Remove CryoTank before SystemHeat so CryoTank never dereferences a destroyed heatModule
+            for (int i = 0; i < toRemove.Count; i++)
+            {
+                PartModule pm = toRemove[i];
+                if (!IsOwnedCryoModule(pm) && pm != _spawnedCryoModule) continue;
+                try { part.RemoveModule(pm); }
+                catch { UnityEngine.Object.Destroy(pm); }
+            }
+            for (int i = 0; i < toRemove.Count; i++)
+            {
+                PartModule pm = toRemove[i];
+                if (IsOwnedCryoModule(pm) || pm == _spawnedCryoModule) continue;
+                try { part.RemoveModule(pm); }
+                catch { UnityEngine.Object.Destroy(pm); }
+            }
+
+            _spawnedSystemHeatModule = null;
+            _spawnedCryoModule = null;
+        }
+
+        private void SyncLiveThermalModulesToRecords()
+        {
+            if (part == null || (!HasAbsorbedSystemHeat && !HasAbsorbedCryoTank)) return;
+            SoftInterop.EnsureInitialized();
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+
+            if (_absorbedSystemHeatConfig != null)
+            {
+                PartModule liveSh = _spawnedSystemHeatModule;
+                if (liveSh == null && part.Modules != null)
+                {
+                    for (int i = 0; i < part.Modules.Count; i++)
+                    {
+                        if (IsOwnedSystemHeatModule(part.Modules[i]))
+                        {
+                            liveSh = part.Modules[i];
+                            break;
+                        }
+                    }
+                }
+                if (liveSh != null)
+                {
+                    if (SoftInterop.ShCurrentLoopId != null && SoftInterop.ShCurrentLoopId.GetValue(liveSh) is int lid)
+                        _absorbedSystemHeatConfig.SetValue("currentLoopID", lid.ToString(inv), createIfNotFound: true);
+                    if (SoftInterop.ShVolume != null && SoftInterop.ShVolume.GetValue(liveSh) is float vol && vol > 0f)
+                        _absorbedSystemHeatConfig.SetValue("volume", vol.ToString("R", inv), createIfNotFound: true);
+                }
+            }
+
+            if (_absorbedCryoConfig != null && !string.IsNullOrEmpty(_absorbedCryoTypeName))
+            {
+                PartModule liveCryo = _spawnedCryoModule;
+                if (liveCryo == null && part.Modules != null)
+                {
+                    for (int i = 0; i < part.Modules.Count; i++)
+                    {
+                        if (IsOwnedCryoModule(part.Modules[i]))
+                        {
+                            liveCryo = part.Modules[i];
+                            break;
+                        }
+                    }
+                }
+                if (liveCryo != null)
+                {
+                    bool isShCryo = string.Equals(_absorbedCryoTypeName, "ModuleSystemHeatCryoTank", StringComparison.Ordinal);
+                    System.Reflection.FieldInfo fCoolEn = isShCryo ? SoftInterop.ShCryoCoolingEnabled : SoftInterop.CryoCoolingEnabled;
+                    System.Reflection.FieldInfo fCoolAl = isShCryo ? SoftInterop.ShCryoCoolingAllowed : SoftInterop.CryoCoolingAllowed;
+                    System.Reflection.FieldInfo fBoil = isShCryo ? SoftInterop.ShCryoBoiloffOccuring : SoftInterop.CryoBoiloffOccuring;
+
+                    if (fCoolEn != null && fCoolEn.GetValue(liveCryo) is bool ce)
+                        _absorbedCryoConfig.SetValue("CoolingEnabled", ce.ToString(), createIfNotFound: true);
+                    if (fCoolAl != null && fCoolAl.GetValue(liveCryo) is bool ca)
+                        _absorbedCryoConfig.SetValue("CoolingAllowed", ca.ToString(), createIfNotFound: true);
+                    if (fBoil != null && fBoil.GetValue(liveCryo) is bool bo)
+                        _absorbedCryoConfig.SetValue("BoiloffOccuring", bo.ToString(), createIfNotFound: true);
+                    if (HighLogic.LoadedSceneIsFlight)
+                        _absorbedCryoConfig.SetValue("LastUpdateTime", Planetarium.GetUniversalTime().ToString("R", inv), createIfNotFound: true);
+                }
+            }
         }
 
         #endregion
@@ -3039,11 +3607,19 @@ namespace BestPartIsNoPart
             bool hasRw = active && HasAbsorbedRw;
             bool hasGen = active && HasAbsorbedGen;
             bool hasRcs = active && HasAbsorbedRcs;
-            if (hasRw || hasGen || hasRcs)
+            bool hasSh = active && HasAbsorbedSystemHeat;
+            bool hasCryo = active && HasAbsorbedCryoTank;
+            if (hasRw || hasGen || hasRcs || hasSh || hasCryo)
             {
-                var funcSegs = new List<string>(3);
+                var funcSegs = new List<string>(5);
                 if (hasRcs)
                     funcSegs.Add($"RCS ({AbsorbedRcsPartCount}x -> {_rcsGroups.Count} mod{(_rcsGroups.Count == 1 ? "" : "s")})");
+                if (hasSh && hasCryo)
+                    funcSegs.Add("SystemHeat Cryo");
+                else if (hasSh)
+                    funcSegs.Add("SystemHeat");
+                else if (hasCryo)
+                    funcSegs.Add("CryoTank");
                 if (hasRw)
                     funcSegs.Add($"RW {absorbedRwPitch:F1}/{absorbedRwYaw:F1}/{absorbedRwRoll:F1} kNm");
                 if (hasGen)
@@ -3056,7 +3632,7 @@ namespace BestPartIsNoPart
             }
 
             BaseField funcFld = Fields[nameof(weldedFuncDisplay)];
-            if (funcFld != null) { funcFld.guiActive = hasRw || hasGen || hasRcs; funcFld.guiActiveEditor = hasRw || hasGen || hasRcs; }
+            if (funcFld != null) { funcFld.guiActive = hasRw || hasGen || hasRcs || hasSh || hasCryo; funcFld.guiActiveEditor = hasRw || hasGen || hasRcs || hasSh || hasCryo; }
 
             BaseField rwEnFld = Fields[nameof(absorbedRwEnabled)];
             if (rwEnFld != null) { rwEnFld.guiActive = hasRw; rwEnFld.guiActiveEditor = hasRw; }

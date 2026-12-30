@@ -241,6 +241,8 @@ namespace BestPartIsNoPart
                 var compSet = new HashSet<Part>(comp);
                 var bfs = new List<Part>(comp.Count - 1);
                 var bfsQ = new Queue<Part>();
+                var thermalCtx = default(BPNPPartSafety.CryoSystemHeatWeldContext);
+                thermalCtx.TryAccept(anchor, out _);
                 bfsQ.Enqueue(anchor);
                 while (bfsQ.Count > 0)
                 {
@@ -250,7 +252,7 @@ namespace BestPartIsNoPart
                     {
                         Part ch = cur.children[c];
                         if (ch == null || !compSet.Contains(ch)) continue;
-                        if (!BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeld(anchor, ch, out _)) continue;
+                        if (!thermalCtx.TryAccept(ch, out _)) continue;
                         bfs.Add(ch);
                         bfsQ.Enqueue(ch);
                     }
@@ -279,12 +281,14 @@ namespace BestPartIsNoPart
                 if (wm == null || wm.IsWelded) continue;
 
                 var liveAbs = new List<Part>(isl.Absorbed.Count);
+                var liveThermalCtx = default(BPNPPartSafety.CryoSystemHeatWeldContext);
+                liveThermalCtx.TryAccept(isl.Anchor, out _);
                 for (int k = 0; k < isl.Absorbed.Count; k++)
                 {
                     Part ap = isl.Absorbed[k];
                     if (ap != null && ship.Contains(ap) &&
                         BPNPPartSafety.IsWeldEligiblePart(ap, out _) &&
-                        BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeld(isl.Anchor, ap, out _))
+                        liveThermalCtx.TryAccept(ap, out _))
                     {
                         PrepareUnstartedPartForCapture(ap);
                         liveAbs.Add(ap);

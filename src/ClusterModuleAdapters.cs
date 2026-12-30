@@ -61,15 +61,35 @@ namespace BestPartIsNoPart
         public static Type SystemHeatEngineType;
         public static FieldInfo ShEngineSystemPower;
         public static Type SystemHeatType;
+        public static FieldInfo ShModuleId;
+        public static FieldInfo ShIconName;
+        public static FieldInfo ShCoolantName;
+        public static FieldInfo ShIgnoreTemp;
+        public static FieldInfo ShPriority;
         public static FieldInfo ShVolume;
         public static FieldInfo ShCurrentLoopId;
+        public static MethodInfo ShStart;
         public static Type SystemHeatRadiatorType;
         public static FieldInfo ShRadTempCurve;
         public static FieldInfo ShRadConvectiveArea;
         public static Type CryoTankType;
+        public static FieldInfo CryoModuleId;
+        public static FieldInfo CryoCoolingAllowed;
         public static FieldInfo CryoCoolingEnabled;
+        public static FieldInfo CryoBoiloffOccuring;
+        public static FieldInfo CryoLastUpdateTime;
+        public static MethodInfo CryoStart;
         public static Type ShCryoTankType;
+        public static FieldInfo ShCryoModuleId;
+        public static FieldInfo ShCryoSystemHeatId;
+        public static FieldInfo ShCryoCoolingAllowed;
         public static FieldInfo ShCryoCoolingEnabled;
+        public static FieldInfo ShCryoBoiloffOccuring;
+        public static FieldInfo ShCryoLastUpdateTime;
+        public static MethodInfo ShCryoStart;
+        public static MethodInfo DbsCryoReloadModuleNode;
+        public static PropertyInfo DbsHandlerPmProp;
+        public static FieldInfo EffectListDict;
 
         // ProceduralParts, ProceduralFairings & TexturesUnlimited
         public static Type ProceduralPartType;
@@ -218,8 +238,14 @@ namespace BestPartIsNoPart
             SystemHeatType = AccessTools.TypeByName("SystemHeat.ModuleSystemHeat");
             if (SystemHeatType != null)
             {
+                ShModuleId = SystemHeatType.GetField("moduleID", any);
+                ShIconName = SystemHeatType.GetField("iconName", any);
+                ShCoolantName = SystemHeatType.GetField("coolantName", any);
+                ShIgnoreTemp = SystemHeatType.GetField("ignoreTemperature", any);
+                ShPriority = SystemHeatType.GetField("priority", any);
                 ShVolume = SystemHeatType.GetField("volume", any);
                 ShCurrentLoopId = SystemHeatType.GetField("currentLoopID", any);
+                ShStart = SystemHeatType.GetMethod("Start", any, null, Type.EmptyTypes, null);
             }
 
             SystemHeatRadiatorType = AccessTools.TypeByName("SystemHeat.ModuleSystemHeatRadiator");
@@ -231,11 +257,35 @@ namespace BestPartIsNoPart
 
             CryoTankType = AccessTools.TypeByName("SimpleBoiloff.ModuleCryoTank");
             if (CryoTankType != null)
+            {
+                CryoModuleId = CryoTankType.GetField("moduleID", any);
+                CryoCoolingAllowed = CryoTankType.GetField("CoolingAllowed", any);
                 CryoCoolingEnabled = CryoTankType.GetField("CoolingEnabled", any);
+                CryoBoiloffOccuring = CryoTankType.GetField("BoiloffOccuring", any);
+                CryoLastUpdateTime = CryoTankType.GetField("LastUpdateTime", any);
+                CryoStart = CryoTankType.GetMethod("Start", any, null, Type.EmptyTypes, null);
+            }
 
             ShCryoTankType = AccessTools.TypeByName("SystemHeat.ModuleSystemHeatCryoTank");
             if (ShCryoTankType != null)
+            {
+                ShCryoModuleId = ShCryoTankType.GetField("moduleID", any);
+                ShCryoSystemHeatId = ShCryoTankType.GetField("systemHeatModuleID", any);
+                ShCryoCoolingAllowed = ShCryoTankType.GetField("CoolingAllowed", any);
                 ShCryoCoolingEnabled = ShCryoTankType.GetField("CoolingEnabled", any);
+                ShCryoBoiloffOccuring = ShCryoTankType.GetField("BoiloffOccuring", any);
+                ShCryoLastUpdateTime = ShCryoTankType.GetField("LastUpdateTime", any);
+                ShCryoStart = ShCryoTankType.GetMethod("Start", any, null, Type.EmptyTypes, null);
+            }
+
+            Type dbsCryoHandlerType = AccessTools.TypeByName("DynamicBatteryStorage.ModuleCryoTankPowerHandler");
+            if (dbsCryoHandlerType != null)
+            {
+                DbsCryoReloadModuleNode = dbsCryoHandlerType.GetMethod("ReloadModuleNode", any, null, Type.EmptyTypes, null);
+                DbsHandlerPmProp = dbsCryoHandlerType.GetProperty("PM", any);
+            }
+
+            EffectListDict = typeof(EffectList).GetField("effectList", any);
 
             ProceduralPartType = AccessTools.TypeByName("ProceduralParts.ProceduralPart");
             ProceduralFairingBaseType = AccessTools.TypeByName("Keramzit.ProceduralFairingBase");
@@ -431,8 +481,27 @@ namespace BestPartIsNoPart
 
         public static bool TryGetSystemHeatInfo(Part part, out int loopId, out float volume, out PartModule shModule)
         {
+            return TryGetSystemHeatInfo(part, out loopId, out volume, out _, out _, out _, out _, out _, out shModule);
+        }
+
+        public static bool TryGetSystemHeatInfo(
+            Part part,
+            out int loopId,
+            out float volume,
+            out string moduleId,
+            out string coolantName,
+            out string iconName,
+            out bool ignoreTemp,
+            out int priority,
+            out PartModule shModule)
+        {
             loopId = -1;
             volume = 0f;
+            moduleId = "heatModule";
+            coolantName = "default";
+            iconName = "Icon_Gears";
+            ignoreTemp = false;
+            priority = 1;
             shModule = null;
             if (part == null || part.Modules == null) return false;
             EnsureInitialized();
@@ -445,6 +514,11 @@ namespace BestPartIsNoPart
                 shModule = pm;
                 if (ShCurrentLoopId != null && ShCurrentLoopId.GetValue(pm) is int lid) loopId = lid;
                 if (ShVolume != null && ShVolume.GetValue(pm) is float vol) volume = vol;
+                if (ShModuleId != null && ShModuleId.GetValue(pm) is string mid && !string.IsNullOrEmpty(mid)) moduleId = mid;
+                if (ShCoolantName != null && ShCoolantName.GetValue(pm) is string cname && !string.IsNullOrEmpty(cname)) coolantName = cname;
+                if (ShIconName != null && ShIconName.GetValue(pm) is string iname && !string.IsNullOrEmpty(iname)) iconName = iname;
+                if (ShIgnoreTemp != null && ShIgnoreTemp.GetValue(pm) is bool ign) ignoreTemp = ign;
+                if (ShPriority != null && ShPriority.GetValue(pm) is int prio) priority = prio;
                 return true;
             }
             return false;
@@ -452,9 +526,15 @@ namespace BestPartIsNoPart
 
         public static bool TryGetCryoInfo(Part part, out bool hasSimpleCryo, out bool hasShCryo, out bool coolingEnabled)
         {
+            return TryGetCryoInfo(part, out hasSimpleCryo, out hasShCryo, out coolingEnabled, out _);
+        }
+
+        public static bool TryGetCryoInfo(Part part, out bool hasSimpleCryo, out bool hasShCryo, out bool coolingEnabled, out PartModule cryoModule)
+        {
             hasSimpleCryo = false;
             hasShCryo = false;
             coolingEnabled = true;
+            cryoModule = null;
             if (part == null || part.Modules == null) return false;
             EnsureInitialized();
             if (CryoTankType == null && ShCryoTankType == null) return false;
@@ -467,15 +547,62 @@ namespace BestPartIsNoPart
                 if (ShCryoTankType != null && ShCryoTankType.IsAssignableFrom(t))
                 {
                     hasShCryo = true;
+                    cryoModule = pm;
                     if (ShCryoCoolingEnabled != null && ShCryoCoolingEnabled.GetValue(pm) is bool ce) coolingEnabled = ce;
                 }
                 else if (CryoTankType != null && CryoTankType.IsAssignableFrom(t))
                 {
                     hasSimpleCryo = true;
+                    cryoModule = pm;
                     if (CryoCoolingEnabled != null && CryoCoolingEnabled.GetValue(pm) is bool ce) coolingEnabled = ce;
                 }
             }
             return hasSimpleCryo || hasShCryo;
+        }
+
+        /// <summary>
+        /// Locates the authoritative MODULE ConfigNode (including BOILOFFCONFIG subnodes) for a CryoTank module
+        /// on srcPart from partInfo.partConfig or GameDatabase.
+        /// </summary>
+        public static ConfigNode FindSourceCryoModuleConfig(Part srcPart, string moduleTypeName, string targetModuleId)
+        {
+            if (srcPart == null || srcPart.partInfo == null || string.IsNullOrEmpty(moduleTypeName)) return null;
+
+            ConfigNode MatchInPartNode(ConfigNode partCfg)
+            {
+                if (partCfg == null) return null;
+                ConfigNode[] mods = partCfg.GetNodes("MODULE");
+                ConfigNode fallback = null;
+                for (int i = 0; i < mods.Length; i++)
+                {
+                    if (!string.Equals(mods[i].GetValue("name"), moduleTypeName, StringComparison.Ordinal)) continue;
+                    string mid = mods[i].GetValue("moduleID");
+                    if (!string.IsNullOrEmpty(targetModuleId) && string.Equals(mid, targetModuleId, StringComparison.Ordinal))
+                        return mods[i];
+                    if (fallback == null) fallback = mods[i];
+                }
+                return fallback;
+            }
+
+            ConfigNode found = MatchInPartNode(srcPart.partInfo.partConfig);
+            if (found != null && found.HasNode("BOILOFFCONFIG"))
+                return found;
+
+            // Fallback: inspect GameDatabase PART configs (exact path SystemHeat/SimpleBoiloff use in ReloadDatabaseNodes)
+            if (GameDatabase.Instance != null)
+            {
+                string partName = srcPart.partInfo.name;
+                UrlDir.UrlConfig[] cfgs = GameDatabase.Instance.GetConfigs("PART");
+                for (int i = 0; i < cfgs.Length; i++)
+                {
+                    if (cfgs[i] == null || cfgs[i].config == null) continue;
+                    if (!string.Equals(cfgs[i].name.Replace("_", "."), partName, StringComparison.Ordinal)) continue;
+                    ConfigNode dbMatch = MatchInPartNode(cfgs[i].config);
+                    if (dbMatch != null) return dbMatch;
+                }
+            }
+
+            return found;
         }
     }
 

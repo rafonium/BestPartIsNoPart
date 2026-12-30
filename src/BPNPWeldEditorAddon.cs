@@ -826,13 +826,15 @@ namespace BestPartIsNoPart
                 else
                 {
                     allAbsorbedAreRcs = false;
-                    if (!BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeld(uniqueRoot, ap, out string cryoErr))
-                    {
-                        _validationMsg = cryoErr ?? "Cryo/SystemHeat incompatibility.";
-                        ComputeMassPreview();
-                        return;
-                    }
                 }
+            }
+
+            if (!allAbsorbedAreRcs &&
+                !BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeldBatch(uniqueRoot, _absorbedBfs, out string cryoErr))
+            {
+                _validationMsg = cryoErr ?? "Cryo/SystemHeat incompatibility.";
+                ComputeMassPreview();
+                return;
             }
 
             if (rootIsRcsHostOnly && !allAbsorbedAreRcs)
@@ -1295,6 +1297,8 @@ namespace BestPartIsNoPart
                 // build BFS strictly from anchor within compSet (respecting symmetry consistency).
                 var bfs = new List<Part>(comp.Count - 1);
                 var bfsQ = new Queue<Part>();
+                var thermalCtx = default(BPNPPartSafety.CryoSystemHeatWeldContext);
+                thermalCtx.TryAccept(anchor, out _);
                 bfsQ.Enqueue(anchor);
                 while (bfsQ.Count > 0)
                 {
@@ -1304,7 +1308,7 @@ namespace BestPartIsNoPart
                     {
                         Part ch = cur.children[i];
                         if (ch != null && compSet.Contains(ch) && !claimedForPlan.Contains(ch) &&
-                            BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeld(anchor, ch, out _))
+                            thermalCtx.TryAccept(ch, out _))
                         {
                             bfs.Add(ch);
                             bfsQ.Enqueue(ch);

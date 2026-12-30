@@ -142,6 +142,15 @@ namespace BestPartIsNoPart
                         prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(TweakScaleWaterfall_Postfix_Guard)));
                 }
 
+                // 5c. Guard DynamicBatteryStorage.ModuleCryoTankPowerHandler.ReloadModuleNode when BPNP dynamically
+                //     absorbs a SimpleBoiloff.ModuleCryoTank onto a non-Cryo Anchor part (e.g. Command Pod/Probe Core)!
+                if (SoftInterop.DbsCryoReloadModuleNode != null && SoftInterop.DbsHandlerPmProp != null)
+                {
+                    harmony.Patch(
+                        SoftInterop.DbsCryoReloadModuleNode,
+                        prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(DbsCryoHandler_ReloadModuleNode_Prefix)));
+                }
+
                 // 6. ModuleDeployablePart Extend/Retract/breakPanels + SolarPanel.CalculateTrackingLOS (Phase 2 Deployable Arrays)
                 MethodInfo depExtend = AccessTools.Method(typeof(ModuleDeployablePart), nameof(ModuleDeployablePart.Extend), Type.EmptyTypes);
                 if (depExtend != null)
@@ -324,6 +333,24 @@ namespace BestPartIsNoPart
             {
                 return false;
             }
+            return true;
+        }
+
+        private static bool DbsCryoHandler_ReloadModuleNode_Prefix(object __instance, ref ConfigNode __result)
+        {
+            if (__instance == null || SoftInterop.DbsHandlerPmProp == null) return true;
+            try
+            {
+                var pm = SoftInterop.DbsHandlerPmProp.GetValue(__instance, null) as PartModule;
+                if (pm == null || pm.part == null) return true;
+                var weld = pm.part.FindModuleImplementing<ModuleBPNPWeld>();
+                if (weld != null && weld.IsWelded && weld.AbsorbedCryoConfigForInterop != null)
+                {
+                    __result = weld.AbsorbedCryoConfigForInterop.CreateCopy();
+                    return false;
+                }
+            }
+            catch { }
             return true;
         }
 

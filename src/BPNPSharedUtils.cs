@@ -66,6 +66,7 @@ namespace BestPartIsNoPart
             "ModuleResourceHarvester",
             "ModuleResourceConverter",
             "ModuleAsteroidDrill",
+            "ModuleCometDrill",
             "ModuleRoboticServoHinge",
             "ModuleRoboticServoPiston",
             "ModuleRoboticServoRotor",
@@ -102,6 +103,12 @@ namespace BestPartIsNoPart
             "ModuleDataTransmitter",
             "ModuleActiveRadiator",
             "ModuleSystemHeatRadiator",
+            "ModuleSystemHeatSink",
+            "ModuleSystemHeatExchanger",
+            "ModuleSystemHeatEngine",
+            "ModuleSystemHeatBaseConverterAdapter",
+            "ModuleSystemHeatFissionFuelContainer",
+            "ModuleSystemHeatCometHarvester",
             "ModuleRadioisotopeGenerator",
             "FissionReactor",
             "ModuleSystemHeatFissionReactor",
@@ -275,6 +282,12 @@ namespace BestPartIsNoPart
             "ModuleDataTransmitter",
             "ModuleActiveRadiator",
             "ModuleSystemHeatRadiator",
+            "ModuleSystemHeatSink",
+            "ModuleSystemHeatExchanger",
+            "ModuleSystemHeatEngine",
+            "ModuleSystemHeatBaseConverterAdapter",
+            "ModuleSystemHeatFissionFuelContainer",
+            "ModuleSystemHeatCometHarvester",
             "ModuleRadioisotopeGenerator",
             "FissionReactor",
             "ModuleSystemHeatFissionReactor",
@@ -530,60 +543,115 @@ namespace BestPartIsNoPart
         }
 
         /// <summary>
-        /// CryoTanks &amp; SystemHeat loop compatibility guard for structural/tank welding:
-        /// - Prevents absorbing a CryoTank into a non-CryoTank anchor (which would silently erase boiloff/cooling).
-        /// - Prevents merging two SystemHeatCryoTank / SystemHeat parts on different thermal loops or cooling states.
-        /// Note: standalone RCS parts (non-cryo) are always compatible with any anchor!
+        /// Stateful CryoTanks &amp; SystemHeat loop/cooling validator for a welded assembly.
+        /// Allows a non-SystemHeat / non-Cryo Anchor (e.g. Command Pod, Probe Core, Structural Part) to absorb
+        /// Cryo/SystemHeat fuel tanks cleanly (ModuleBPNPWeld dynamically attaches ModuleSystemHeat &amp;
+        /// ModuleSystemHeatCryoTank/ModuleCryoTank onto the Anchor!), while strictly rejecting mixed SystemHeat
+        /// loops, mismatched coolant types, mixed CryoTank module families, or mismatched CoolingEnabled states!
+        /// </summary>
+        internal struct CryoSystemHeatWeldContext
+        {
+            public bool HasCryo;
+            public bool IsShCryo;
+            public bool IsSimpleCryo;
+            public bool CoolingEnabled;
+
+            public bool HasSystemHeat;
+            public int LoopId;
+            public string CoolantName;
+
+            public bool TryAccept(Part part, out string reason)
+            {
+                reason = null;
+                if (part == null) return true;
+
+                bool pHasCryo = SoftInterop.TryGetCryoInfo(part, out bool pSimple, out bool pShCryo, out bool pCool);
+                bool pHasSh = SoftInterop.TryGetSystemHeatInfo(part, out int pLoop, out _, out _, out string pCoolant, out _, out _, out _, out _);
+
+                if (pHasCryo)
+                {
+                    if (!HasCryo)
+                    {
+                        HasCryo = true;
+                        IsShCryo = pShCryo;
+                        IsSimpleCryo = pSimple;
+                        CoolingEnabled = pCool;
+                    }
+                    else
+                    {
+                        if (pShCryo != IsShCryo || pSimple != IsSimpleCryo)
+                        {
+                            reason = "CryoTank module type mismatch within welded assembly";
+                            return false;
+                        }
+                        if (pCool != CoolingEnabled)
+                        {
+                            reason = "CryoTank cooling state mismatch (match Cooling Enabled first)";
+                            return false;
+                        }
+                    }
+                }
+
+                if (pHasSh)
+                {
+                    if (!HasSystemHeat)
+                    {
+                        HasSystemHeat = true;
+                        LoopId = pLoop;
+                        CoolantName = pCoolant ?? "default";
+                    }
+                    else
+                    {
+                        if (pLoop != LoopId)
+                        {
+                            reason = $"SystemHeat loop mismatch (Loop {pLoop} vs Loop {LoopId})";
+                            return false;
+                        }
+                        if (!string.Equals(pCoolant ?? "default", CoolantName ?? "default", StringComparison.Ordinal))
+                        {
+                            reason = $"SystemHeat coolant mismatch ({pCoolant} vs {CoolantName})";
+                            return false;
+                        }
+                    }
+                }
+
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// CryoTanks &amp; SystemHeat compatibility guard for an Anchor + full list of absorbed parts.
+        /// Standalone non-cryo RCS parts are always compatible. Non-SystemHeat/non-Cryo Anchors (e.g. Command
+        /// Cores) ARE permitted to absorb compatible Cryo/SystemHeat tanks because ModuleBPNPWeld dynamically
+        /// transfers ModuleSystemHeat + ModuleSystemHeatCryoTank/ModuleCryoTank onto the Anchor!
+        /// </summary>
+        public static bool AreCryoAndSystemHeatCompatibleForWeldBatch(Part anchor, IList<Part> absorbedParts, out string reason)
+        {
+            reason = null;
+            var ctx = default(CryoSystemHeatWeldContext);
+            if (!ctx.TryAccept(anchor, out reason)) return false;
+
+            if (absorbedParts != null)
+            {
+                for (int i = 0; i < absorbedParts.Count; i++)
+                {
+                    Part p = absorbedParts[i];
+                    if (p == null) continue;
+                    if (IsAbsorbableRcsPart(p, out _)) continue;
+                    if (!ctx.TryAccept(p, out reason)) return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Pairwise CryoTanks &amp; SystemHeat compatibility check between Anchor and a single candidate absorbed part.
         /// </summary>
         public static bool AreCryoAndSystemHeatCompatibleForWeld(Part anchor, Part absorbed, out string reason)
         {
-            reason = null;
-            if (anchor == null || absorbed == null) return true;
-
-            bool absHasCryo = SoftInterop.TryGetCryoInfo(absorbed, out bool absSimple, out bool absShCryo, out bool absCool);
-            bool ancHasCryo = SoftInterop.TryGetCryoInfo(anchor, out bool ancSimple, out bool ancShCryo, out bool ancCool);
-
-            if (absHasCryo)
-            {
-                if (!ancHasCryo)
-                {
-                    reason = "CryoTank cannot be absorbed into non-cryo anchor (use CryoTank as anchor)";
-                    return false;
-                }
-                if (absShCryo && !ancShCryo)
-                {
-                    reason = "SystemHeat CryoTank requires a SystemHeat CryoTank anchor";
-                    return false;
-                }
-                if (absSimple && !ancSimple && !ancShCryo)
-                {
-                    reason = "CryoTank type mismatch with anchor";
-                    return false;
-                }
-                if (absCool != ancCool)
-                {
-                    reason = "CryoTank cooling state mismatch (match Cooling Enabled first)";
-                    return false;
-                }
-            }
-
-            bool absHasSh = SoftInterop.TryGetSystemHeatInfo(absorbed, out int absLoop, out _, out _);
-            bool ancHasSh = SoftInterop.TryGetSystemHeatInfo(anchor, out int ancLoop, out _, out _);
-            if (absHasSh)
-            {
-                if (!ancHasSh)
-                {
-                    reason = "SystemHeat part cannot be absorbed into non-SystemHeat anchor";
-                    return false;
-                }
-                if (absLoop != ancLoop)
-                {
-                    reason = $"SystemHeat loop mismatch (Loop {absLoop} vs Anchor Loop {ancLoop})";
-                    return false;
-                }
-            }
-
-            return true;
+            var ctx = default(CryoSystemHeatWeldContext);
+            if (!ctx.TryAccept(anchor, out reason)) return false;
+            return ctx.TryAccept(absorbed, out reason);
         }
 
         /// <summary>
