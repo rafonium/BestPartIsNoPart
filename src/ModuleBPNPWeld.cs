@@ -14,7 +14,7 @@ namespace BestPartIsNoPart
     ///   - 100% reversible VAB Unweld restoring every original part, resource, and attachment
     ///   - Zero per-frame CPU cost in Flight (enabled = false, 0.000 ms, 0 B GC)
     /// </summary>
-    public sealed class ModuleBPNPWeld : PartModule, IPartMassModifier, IPartCostModifier, IModuleInfo, ITorqueProvider, IBPNPInteropTarget
+    public sealed partial class ModuleBPNPWeld : PartModule, IPartMassModifier, IPartCostModifier, IModuleInfo, ITorqueProvider, IBPNPInteropTarget
     {
         public const string SyntheticNodePrefix = "bpnp_weld_";
         private const string GroupId = "BPNP_Weld";
@@ -281,6 +281,7 @@ namespace BestPartIsNoPart
             _absorbedSystemHeatConfig = null;
             _absorbedCryoConfig = null;
             _absorbedCryoTypeName = string.Empty;
+            ClearExtendedSubsystemData();
 
             ConfigNode data = node.GetNode(WeldDataNodeName);
             if (data == null)
@@ -441,11 +442,13 @@ namespace BestPartIsNoPart
                 _absorbedCryoTypeName = _absorbedCryoConfig.GetValue("name") ?? string.Empty;
             }
 
+            LoadExtendedSubsystems(data);
+
             isWelded = _weldedParts.Count > 0;
             weldedPartCount = _weldedParts.Count + 1;
 
             // Restore synthetic AttachNodes and absorbed dynamic modules immediately during OnLoad so
-            // ProtoPartSnapshot & ShipConstruct link attach nodes AND initialize SystemHeat/Cryo/RCS cleanly!
+            // ProtoPartSnapshot & ShipConstruct link attach nodes AND initialize SystemHeat/Cryo/RCS/Extended modules cleanly!
             if (isWelded && part != null)
             {
                 EnsureSyntheticAttachNodesPresent();
@@ -453,6 +456,8 @@ namespace BestPartIsNoPart
                     EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: false);
                 if ((HasAbsorbedSystemHeat || HasAbsorbedCryoTank) && (HighLogic.LoadedSceneIsEditor || HighLogic.LoadedSceneIsFlight))
                     EnsureAbsorbedThermalModulesAttached(startImmediatelyInEditor: false);
+                if (HighLogic.LoadedSceneIsEditor || HighLogic.LoadedSceneIsFlight)
+                    EnsureExtendedModulesAttached(startImmediatelyInEditor: false);
             }
         }
 
@@ -596,6 +601,8 @@ namespace BestPartIsNoPart
                 sb.AddValue("cid", _extSurfaceBinds[i].ChildPersistentId);
                 sb.AddValue("owner", _extSurfaceBinds[i].OwnerWeldIndex);
             }
+
+            SaveExtendedSubsystems(data);
         }
 
         #endregion
@@ -614,6 +621,7 @@ namespace BestPartIsNoPart
             ResolveEcResourceId();
             CaptureBaseCoM();
             CaptureBaseSystemHeatVolume();
+            CaptureExtendedBaselines();
             ConfigureUIControls();
 
             if (!_pawEventHooked)
@@ -633,7 +641,9 @@ namespace BestPartIsNoPart
                 }
                 if (HasAbsorbedSystemHeat || HasAbsorbedCryoTank)
                     EnsureAbsorbedThermalModulesAttached(startImmediatelyInEditor: false);
+                EnsureExtendedModulesAttached(startImmediatelyInEditor: false);
                 ApplySystemHeatVolumeBonus();
+                ApplyExtendedLiftAndRadiatorBonuses();
                 part.CoMOffset = weldedCoMOffset;
                 ApplyWeldedVariantLock(true);
             }
@@ -660,6 +670,8 @@ namespace BestPartIsNoPart
                     if (HighLogic.LoadedSceneIsFlight)
                         SpawnAbsorbedWaterfallModulesInFlight();
                 }
+                RefreshAbsorbedLightModules();
+                ApplyExtendedLiftAndRadiatorBonuses();
                 part.CoMOffset = weldedCoMOffset;
                 ApplyWeldedVariantLock(true);
 
@@ -831,6 +843,7 @@ namespace BestPartIsNoPart
                 // Strip inherited BPNP_WELD_* slots from the copy BEFORE copy.OnStart() runs so Anchor modules
                 // (e.g. ModuleMk3ShuttleTPS, B9PartSwitch, TweakScale) inspect only the pure Anchor modelRoot;
                 // copy.ModuleBPNPWeld.OnStart() will rebuild every slot cleanly right afterward!
+                CopyExtendedSubsystemsTo(copy);
                 copy.ClearWeldedGeometry();
                 copy._rcsGroups.Clear();
                 for (int i = 0; i < _rcsGroups.Count; i++)
@@ -1010,14 +1023,17 @@ namespace BestPartIsNoPart
             Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
             if (modelRoot == null) return;
 
-            // On Crewed, Probe, Procedural/Fairing, or RCS-Host-Only Anchors (Cargo Bays, Lifting Fuselages, Intakes),
+            // On Crewed, Probe, CargoBay, CargoContainer, Procedural/Fairing, or RCS-Host-Only Anchors,
             // bake ONLY the absorbed BPNP_WELD_* slots so anchor IVA/hatches/doors/wings/procedural meshes stay untouched.
             bool isSpecialAnchor = part.CrewCapacity > 0 ||
                                    part.FindModuleImplementing<ModuleCommand>() != null ||
+                                   BPNPPartSafety.HasCargoBayAnchorModule(part) ||
+                                   BPNPPartSafety.HasInventoryContainerAnchorModule(part) ||
                                    BPNPPartSafety.IsRcsHostOnlyAnchorPart(part, allowAlreadyWelded: true) ||
                                    BPNPPartSafety.IsProceduralOrFairingHost(part);
             List<Transform> scope = isSpecialAnchor ? _slotRoots : null;
-            _bakeHandle = BPNPStaticMeshBaker.BakeWeldedMeshes(part, modelRoot, extraExcludedRenderers: null, onlyUnderRoots: scope);
+            HashSet<Renderer> lightExclusions = CollectAbsorbedDynamicLightRenderers();
+            _bakeHandle = BPNPStaticMeshBaker.BakeWeldedMeshes(part, modelRoot, extraExcludedRenderers: lightExclusions, onlyUnderRoots: scope);
         }
 
         private void ClearBakedMeshes()
@@ -1048,6 +1064,7 @@ namespace BestPartIsNoPart
                     BPNPTransformUtils.ApplyTpsOverlayToSlot(tf, rec.TpsActive, rec.TpsBindMap, rec.TpsTuckProfile, rec.TpsMirrorFlipped, rec.TpsVentralAxis);
                 ApplyDepthMaskToSlot(tf, rec);
                 ApplyRcsTransformNamesForSlot(i, tf);
+                ApplyExtendedSlotBindings(i, tf);
             }
         }
 
@@ -1140,6 +1157,20 @@ namespace BestPartIsNoPart
                 return false;
             }
 
+            if (!allAbsorbedAreRcs &&
+                !BPNPPartSafety.AreLiftingSurfacesCompatibleForWeldBatch(part, absorbedBfs, out string liftErr))
+            {
+                error = liftErr ?? "Lifting surface incompatibility.";
+                return false;
+            }
+
+            if (!allAbsorbedAreRcs &&
+                !BPNPPartSafety.AreScienceExperimentsCompatibleForWeldBatch(part, absorbedBfs, out string sciErr))
+            {
+                error = sciErr ?? "Duplicate science experiment.";
+                return false;
+            }
+
             if (allAbsorbedAreRcs)
             {
                 if (!BPNPPartSafety.IsRcsHostAnchorEligiblePart(part, out string hostErr, allowAlreadyWelded: false))
@@ -1156,6 +1187,7 @@ namespace BestPartIsNoPart
 
             CaptureBaseCoM();
             CaptureBaseSystemHeatVolume();
+            CaptureExtendedBaselines();
 
             var absorbedSet = new HashSet<Part>(absorbedBfs);
             var indexMap = new Dictionary<Part, int>(absorbedBfs.Count);
@@ -1196,6 +1228,7 @@ namespace BestPartIsNoPart
             _absorbedCryoTypeName = string.Empty;
 
             CaptureAbsorbedThermalConfigs(absorbedBfs, out float nativeAddedShVol);
+            CaptureExtendedSubsystemsFromBatch(absorbedBfs);
 
             Quaternion invAnchorRot = Quaternion.Inverse(part.transform.rotation);
             float anchorDryMass = GetPartDryMass(part);
@@ -1490,6 +1523,8 @@ namespace BestPartIsNoPart
                     EnsureAbsorbedRcsModulesAttached(startImmediatelyInEditor: false);
                 if (HasAbsorbedSystemHeat || HasAbsorbedCryoTank)
                     EnsureAbsorbedThermalModulesAttached(startImmediatelyInEditor: false);
+                EnsureExtendedModulesAttached(startImmediatelyInEditor: false);
+                ApplyExtendedLiftAndRadiatorBonuses();
             }
             else
             {
@@ -1505,6 +1540,9 @@ namespace BestPartIsNoPart
                 }
                 if (HasAbsorbedSystemHeat || HasAbsorbedCryoTank)
                     EnsureAbsorbedThermalModulesAttached(startImmediatelyInEditor: HighLogic.LoadedSceneIsEditor);
+                EnsureExtendedModulesAttached(startImmediatelyInEditor: HighLogic.LoadedSceneIsEditor);
+                RefreshAbsorbedLightModules();
+                ApplyExtendedLiftAndRadiatorBonuses();
                 ApplyWeldedVariantLock(true);
                 UpdateFixedUpdateEnabled();
 
@@ -1791,11 +1829,12 @@ namespace BestPartIsNoPart
             var synNodeIds = new List<string>(_syntheticNodes.Count);
             for (int i = 0; i < _syntheticNodes.Count; i++) synNodeIds.Add(_syntheticNodes[i].Id);
 
-            // Clear welded meshes, absorbed RCS/Waterfall/Thermal modules, stale RCS effects, and synthetic nodes on Anchor
+            // Clear welded meshes, absorbed RCS/Waterfall/Thermal/Extended modules, stale RCS effects, and synthetic nodes on Anchor
             RemoveSpawnedRcsModules();
             ClearLoadedAbsorbedRcsEffects();
             ClearSpawnedWaterfallComponents();
             RemoveSpawnedThermalModules();
+            RemoveSpawnedExtendedModules();
             ClearWeldedGeometry();
             for (int i = 0; i < synNodeIds.Count; i++)
             {
@@ -1831,7 +1870,17 @@ namespace BestPartIsNoPart
             absorbedRwAuthorityPct = 100f;
             absorbedGenEcRate = 0f;
             addedSystemHeatVolume = 0f;
+            addedLiftCoeff = 0f;
+            hasWeldedCoL = false;
+            weldedCoLOffset = _baseCoLOffset;
+            absorbedHasFuelJettison = false;
+            absorbedJettisonResource = string.Empty;
+            addedStockRadTransfer = 0.0;
+            addedStockRadEcRate = 0.0;
+            addedShRadConvArea = 0f;
+            ClearExtendedSubsystemData();
             ApplySystemHeatVolumeBonus();
+            ApplyExtendedLiftAndRadiatorBonuses();
             _rwInputVec = Vector3.zero;
             enabled = false;
             weldedCoMOffset = _baseCoMOffset;
@@ -2044,6 +2093,7 @@ namespace BestPartIsNoPart
 
                 ApplyDepthMaskToSlot(slotTf, rec);
                 ApplyRcsTransformNamesForSlot(i, slotTf);
+                ApplyExtendedSlotBindings(i, slotTf);
 
                 // Flight-only scene-graph trimmer: destroy unused inactive variant GameObject subtrees
                 // (e.g. InternalRCS's 5 inactive angle sub-hierarchies) strictly inside locked absorbed slots!
@@ -3571,6 +3621,7 @@ namespace BestPartIsNoPart
                         (SoftInterop.B9PartSwitchType != null && SoftInterop.B9PartSwitchType.IsAssignableFrom(t)) ||
                         (SoftInterop.TweakScaleType != null && SoftInterop.TweakScaleType.IsAssignableFrom(t)) ||
                         (SoftInterop.Mk3TpsType != null && SoftInterop.Mk3TpsType.IsAssignableFrom(t)) ||
+                        (SoftInterop.OptAeroProfileType != null && SoftInterop.OptAeroProfileType.IsAssignableFrom(t)) ||
                         (SoftInterop.ProceduralPartType != null && SoftInterop.ProceduralPartType.IsAssignableFrom(t)) ||
                         string.Equals(t.Namespace, "ProceduralParts", StringComparison.Ordinal);
 
@@ -3679,9 +3730,10 @@ namespace BestPartIsNoPart
             bool hasRcs = active && HasAbsorbedRcs;
             bool hasSh = active && HasAbsorbedSystemHeat;
             bool hasCryo = active && HasAbsorbedCryoTank;
-            if (hasRw || hasGen || hasRcs || hasSh || hasCryo)
+            bool hasExt = active && (HasAbsorbedLift || HasAbsorbedLights || HasAbsorbedRadiators || HasAbsorbedNfeRtg || HasAbsorbedScience || HasAbsorbedAntennas);
+            if (hasRw || hasGen || hasRcs || hasSh || hasCryo || hasExt)
             {
-                var funcSegs = new List<string>(5);
+                var funcSegs = new List<string>(8);
                 if (hasRcs)
                     funcSegs.Add($"RCS ({AbsorbedRcsPartCount}x -> {_rcsGroups.Count} mod{(_rcsGroups.Count == 1 ? "" : "s")})");
                 if (hasSh && hasCryo)
@@ -3694,6 +3746,7 @@ namespace BestPartIsNoPart
                     funcSegs.Add($"RW {absorbedRwPitch:F1}/{absorbedRwYaw:F1}/{absorbedRwRoll:F1} kNm");
                 if (hasGen)
                     funcSegs.Add($"RTG +{absorbedGenEcRate:F2} EC/s");
+                AppendExtendedStatusSegments(funcSegs);
                 weldedFuncDisplay = string.Join(" | ", funcSegs.ToArray());
             }
             else
@@ -3702,7 +3755,7 @@ namespace BestPartIsNoPart
             }
 
             BaseField funcFld = Fields[nameof(weldedFuncDisplay)];
-            if (funcFld != null) { funcFld.guiActive = hasRw || hasGen || hasRcs || hasSh || hasCryo; funcFld.guiActiveEditor = hasRw || hasGen || hasRcs || hasSh || hasCryo; }
+            if (funcFld != null) { funcFld.guiActive = hasRw || hasGen || hasRcs || hasSh || hasCryo || hasExt; funcFld.guiActiveEditor = hasRw || hasGen || hasRcs || hasSh || hasCryo || hasExt; }
 
             BaseField rwEnFld = Fields[nameof(absorbedRwEnabled)];
             if (rwEnFld != null) { rwEnFld.guiActive = hasRw; rwEnFld.guiActiveEditor = hasRw; }

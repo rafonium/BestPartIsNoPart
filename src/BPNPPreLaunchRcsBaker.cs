@@ -228,9 +228,10 @@ namespace BestPartIsNoPart
                 Part anchor = compRoot;
                 if (compRoot.parent != null &&
                     !usedSpecialAnchors.Contains(compRoot.parent) &&
-                    BPNPPartSafety.IsAnchorOnlyPart(compRoot.parent) &&
+                    BPNPPartSafety.IsAutoCompactPromotableAnchor(compRoot.parent) &&
                     compRoot.parent.FindModuleImplementing<ModuleBPNPWeld>() != null &&
-                    BPNPPartSafety.AreTpsStatesCompatibleForWeld(compRoot.parent, compRoot, out _))
+                    BPNPPartSafety.AreTpsStatesCompatibleForWeld(compRoot.parent, compRoot, out _) &&
+                    BPNPPartSafety.AreLiftingSurfacesCompatibleForWeldBatch(compRoot.parent, new List<Part> { compRoot }, out _))
                 {
                     usedSpecialAnchors.Add(compRoot.parent);
                     anchor = compRoot.parent;
@@ -238,7 +239,7 @@ namespace BestPartIsNoPart
                 }
                 if (comp.Count < 2) continue;
 
-                // Build Cryo/SystemHeat & TPS-compatible BFS subtree strictly rooted at anchor
+                // Build Cryo/SystemHeat, TPS & Lifting-Surface-compatible BFS subtree strictly rooted at anchor
                 var compSet = new HashSet<Part>(comp);
                 var bfs = new List<Part>(comp.Count - 1);
                 var bfsQ = new Queue<Part>();
@@ -257,6 +258,7 @@ namespace BestPartIsNoPart
                         if (ch == null || !compSet.Contains(ch)) continue;
                         if (!thermalCtx.TryAccept(ch, out _)) continue;
                         if (!tpsCtx.TryAcceptAbsorbed(ch, out _)) continue;
+                        if (!BPNPPartSafety.AreLiftingSurfacesCompatibleForWeldBatch(anchor, new List<Part> { ch }, out _)) continue;
                         bfs.Add(ch);
                         bfsQ.Enqueue(ch);
                     }
@@ -295,7 +297,8 @@ namespace BestPartIsNoPart
                     if (ap != null && ship.Contains(ap) &&
                         BPNPPartSafety.IsWeldEligiblePart(ap, out _) &&
                         liveThermalCtx.TryAccept(ap, out _) &&
-                        liveTpsCtx.TryAcceptAbsorbed(ap, out _))
+                        liveTpsCtx.TryAcceptAbsorbed(ap, out _) &&
+                        BPNPPartSafety.AreLiftingSurfacesCompatibleForWeldBatch(isl.Anchor, new List<Part> { ap }, out _))
                     {
                         PrepareUnstartedPartForCapture(ap);
                         liveAbs.Add(ap);

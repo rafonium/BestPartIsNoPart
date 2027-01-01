@@ -70,8 +70,29 @@ namespace BestPartIsNoPart
         public static FieldInfo ShCurrentLoopId;
         public static MethodInfo ShStart;
         public static Type SystemHeatRadiatorType;
+        public static FieldInfo ShRadModuleId;
+        public static FieldInfo ShRadSystemHeatId;
+        public static FieldInfo ShRadScalarModuleId;
         public static FieldInfo ShRadTempCurve;
         public static FieldInfo ShRadConvectiveArea;
+        public static FieldInfo ShRadAffectedByAtmo;
+        public static FieldInfo ShRadAtmoCurve;
+        public static FieldInfo ShRadAffectedByAccel;
+        public static FieldInfo ShRadAccelCurve;
+        public static MethodInfo ShRadStart;
+        public static Type NfeRtgType;
+        public static FieldInfo NfeRtgBasePower;
+        public static FieldInfo NfeRtgHalfLife;
+        public static FieldInfo NfeRtgEasyMode;
+        public static FieldInfo NfeRtgEasyModeCutoff;
+        public static FieldInfo NfeRtgGeneratedResource;
+        public static MethodInfo NfeRtgStart;
+        public static Type OptAeroProfileType;
+        public static FieldInfo OptOrigLiftCoeff;
+        public static FieldInfo OptOrigCoLX;
+        public static FieldInfo OptOrigCoLY;
+        public static FieldInfo OptOrigCoLZ;
+        public static MethodInfo OptApplyProfile;
         public static Type CryoTankType;
         public static FieldInfo CryoModuleId;
         public static FieldInfo CryoCoolingAllowed;
@@ -262,8 +283,37 @@ namespace BestPartIsNoPart
             SystemHeatRadiatorType = AccessTools.TypeByName("SystemHeat.ModuleSystemHeatRadiator");
             if (SystemHeatRadiatorType != null)
             {
+                ShRadModuleId = SystemHeatRadiatorType.GetField("moduleID", any);
+                ShRadSystemHeatId = SystemHeatRadiatorType.GetField("systemHeatModuleID", any);
+                ShRadScalarModuleId = SystemHeatRadiatorType.GetField("scalarModuleID", any);
                 ShRadTempCurve = SystemHeatRadiatorType.GetField("temperatureCurve", any);
                 ShRadConvectiveArea = SystemHeatRadiatorType.GetField("convectiveArea", any);
+                ShRadAffectedByAtmo = SystemHeatRadiatorType.GetField("affectedByAtmosphere", any);
+                ShRadAtmoCurve = SystemHeatRadiatorType.GetField("atmosphereCurve", any);
+                ShRadAffectedByAccel = SystemHeatRadiatorType.GetField("affectedByAcceleration", any);
+                ShRadAccelCurve = SystemHeatRadiatorType.GetField("accelerationCurve", any);
+                ShRadStart = SystemHeatRadiatorType.GetMethod("Start", any, null, Type.EmptyTypes, null);
+            }
+
+            NfeRtgType = AccessTools.TypeByName("NearFutureElectrical.ModuleRadioisotopeGenerator");
+            if (NfeRtgType != null)
+            {
+                NfeRtgBasePower = NfeRtgType.GetField("BasePower", any);
+                NfeRtgHalfLife = NfeRtgType.GetField("HalfLife", any);
+                NfeRtgEasyMode = NfeRtgType.GetField("EasyMode", any);
+                NfeRtgEasyModeCutoff = NfeRtgType.GetField("EasyModeCutoff", any);
+                NfeRtgGeneratedResource = NfeRtgType.GetField("GeneratedResource", any);
+                NfeRtgStart = NfeRtgType.GetMethod("Start", any, null, Type.EmptyTypes, null);
+            }
+
+            OptAeroProfileType = AccessTools.TypeByName("OPTAeroProfile.ModuleOPTAeroProfile");
+            if (OptAeroProfileType != null)
+            {
+                OptOrigLiftCoeff = OptAeroProfileType.GetField("originalLiftCoeff", any);
+                OptOrigCoLX = OptAeroProfileType.GetField("originalCoLOffsetX", any);
+                OptOrigCoLY = OptAeroProfileType.GetField("originalCoLOffsetY", any);
+                OptOrigCoLZ = OptAeroProfileType.GetField("originalCoLOffsetZ", any);
+                OptApplyProfile = OptAeroProfileType.GetMethod("ApplyProfile", any, null, new[] { typeof(bool) }, null);
             }
 
             CryoTankType = AccessTools.TypeByName("SimpleBoiloff.ModuleCryoTank");
@@ -704,6 +754,93 @@ namespace BestPartIsNoPart
             }
 
             return found;
+        }
+
+        /// <summary>
+        /// Reads NearFutureElectrical ModuleRadioisotopeGenerator parameters without any hard DLL dependency.
+        /// </summary>
+        public static bool TryGetNfeRtgInfo(
+            Part part,
+            out float basePower,
+            out float halfLife,
+            out bool easyMode,
+            out float easyModeCutoff,
+            out string resourceName,
+            out PartModule rtgModule)
+        {
+            basePower = 0f;
+            halfLife = 8.35f;
+            easyMode = false;
+            easyModeCutoff = 0.05f;
+            resourceName = "ElectricCharge";
+            rtgModule = null;
+
+            if (part == null || part.Modules == null) return false;
+            EnsureInitialized();
+            if (NfeRtgType == null) return false;
+
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                PartModule pm = part.Modules[i];
+                if (pm == null || !NfeRtgType.IsAssignableFrom(pm.GetType())) continue;
+                rtgModule = pm;
+                if (NfeRtgBasePower != null && NfeRtgBasePower.GetValue(pm) is float bp) basePower = bp;
+                if (NfeRtgHalfLife != null && NfeRtgHalfLife.GetValue(pm) is float hl) halfLife = hl;
+                if (NfeRtgEasyMode != null && NfeRtgEasyMode.GetValue(pm) is bool em) easyMode = em;
+                if (NfeRtgEasyModeCutoff != null && NfeRtgEasyModeCutoff.GetValue(pm) is float ec) easyModeCutoff = ec;
+                if (NfeRtgGeneratedResource != null && NfeRtgGeneratedResource.GetValue(pm) is string rn && !string.IsNullOrEmpty(rn))
+                    resourceName = rn;
+                return basePower > 1e-5f;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Locates the authoritative MODULE ConfigNode on srcPart matching moduleTypeName (and optional key/value filter).
+        /// </summary>
+        public static ConfigNode FindSourceModuleConfig(Part srcPart, string moduleTypeName, string matchKey = null, string matchVal = null)
+        {
+            if (srcPart == null || srcPart.partInfo == null || string.IsNullOrEmpty(moduleTypeName)) return null;
+
+            ConfigNode MatchInNode(ConfigNode partCfg)
+            {
+                if (partCfg == null) return null;
+                ConfigNode[] mods = partCfg.GetNodes("MODULE");
+                ConfigNode fallback = null;
+                for (int i = 0; i < mods.Length; i++)
+                {
+                    if (!string.Equals(mods[i].GetValue("name"), moduleTypeName, StringComparison.Ordinal)) continue;
+                    if (!string.IsNullOrEmpty(matchKey) && !string.IsNullOrEmpty(matchVal))
+                    {
+                        if (string.Equals(mods[i].GetValue(matchKey), matchVal, StringComparison.Ordinal))
+                            return mods[i];
+                    }
+                    else
+                    {
+                        return mods[i];
+                    }
+                    if (fallback == null) fallback = mods[i];
+                }
+                return fallback;
+            }
+
+            ConfigNode found = MatchInNode(srcPart.partInfo.partConfig);
+            if (found != null) return found;
+
+            if (GameDatabase.Instance != null)
+            {
+                string partName = srcPart.partInfo.name;
+                UrlDir.UrlConfig[] cfgs = GameDatabase.Instance.GetConfigs("PART");
+                for (int i = 0; i < cfgs.Length; i++)
+                {
+                    if (cfgs[i] == null || cfgs[i].config == null) continue;
+                    if (!string.Equals(cfgs[i].name.Replace("_", "."), partName, StringComparison.Ordinal)) continue;
+                    ConfigNode dbMatch = MatchInNode(cfgs[i].config);
+                    if (dbMatch != null) return dbMatch;
+                }
+            }
+
+            return null;
         }
     }
 

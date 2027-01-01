@@ -72,7 +72,6 @@ namespace BestPartIsNoPart
             "ModuleRoboticServoRotor",
             "ModuleRoboticRotationServo",
             "ModuleRoboticController",
-            "ModuleFuelJettison",
             "ModuleConformalDecal",
             "ModuleAblativeDecal",
             "ModuleAblativeDecalFinish",
@@ -249,7 +248,6 @@ namespace BestPartIsNoPart
             "ModuleEnginesFX",
             "ModuleControlSurface",
             "ModuleAeroSurface",
-            "FARWingAerodynamicModel",
             "FARControllableSurface",
             "WingProcedural",
             "ModuleWheelBase",
@@ -491,21 +489,259 @@ namespace BestPartIsNoPart
         }
 
         /// <summary>
+        /// Returns true if this part is a standalone static light safe to absorb into any weld Anchor
+        /// (domeLight, navLight, spotLight, stripLight, headlights; excludes animated ladders/bays/crewed parts).
+        /// </summary>
+        public static bool IsAbsorbableStaticLightPart(Part part, out string reason)
+        {
+            reason = null;
+            if (part == null || part.partInfo == null) { reason = "Invalid part"; return false; }
+            if (part.CrewCapacity > 0 || part is CompoundPart) { reason = "Not a standalone light"; return false; }
+
+            bool hasLight = false;
+            if (part.Modules != null)
+            {
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm == null) continue;
+                    string tn = pm.GetType().Name;
+                    if (pm is ModuleLight) { hasLight = true; continue; }
+                    if (pm is ModuleBPNPSymmetryMerge sm && sm.IsMerged) { reason = "Unmerge symmetry first"; return false; }
+                    if (pm is ModuleBPNPWeld w && w.IsWelded) { reason = "Already welded"; return false; }
+                    if (tn == "RetractableLadder" || tn == "RetractableLadderLightController" || tn == "ModuleScalarLinkedLight")
+                    {
+                        reason = "Animated/linked light: " + tn;
+                        return false;
+                    }
+                    if (IsBlockedByConfig(tn)) { reason = "Blocked: " + tn; return false; }
+                    if (IsExplicitlyAllowedByConfig(tn)) continue;
+                    if (pm is ModuleEngines || pm is ModuleRCS || pm is ModuleResourceIntake ||
+                        pm is ModuleActiveRadiator || pm is ModuleDataTransmitter || pm is ModuleScienceExperiment ||
+                        tn.IndexOf("Fission", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        tn.IndexOf("Radioisotope", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        IsHardBlacklisted(tn, pm))
+                    {
+                        reason = "Unsupported on light: " + tn;
+                        return false;
+                    }
+                }
+            }
+            if (!hasLight) { reason = "No ModuleLight"; return false; }
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if this part is a standalone fixed/static non-deployable radiator (Stock or SystemHeat)
+        /// safe to absorb into a weld Anchor.
+        /// </summary>
+        public static bool IsAbsorbableStaticRadiatorPart(Part part, out string reason)
+        {
+            reason = null;
+            if (part == null || part.partInfo == null) { reason = "Invalid part"; return false; }
+            if (part.CrewCapacity > 0 || part is CompoundPart) { reason = "Not a standalone radiator"; return false; }
+
+            bool hasRad = false;
+            if (part.Modules != null)
+            {
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm == null) continue;
+                    string tn = pm.GetType().Name;
+                    if (pm is ModuleActiveRadiator || tn == "ModuleSystemHeatRadiator") { hasRad = true; continue; }
+                    if (pm is ModuleBPNPSymmetryMerge sm && sm.IsMerged) { reason = "Unmerge symmetry first"; return false; }
+                    if (pm is ModuleBPNPWeld w && w.IsWelded) { reason = "Already welded"; return false; }
+                    if (IsBlockedByConfig(tn)) { reason = "Blocked: " + tn; return false; }
+                    if (IsExplicitlyAllowedByConfig(tn)) continue;
+                    if (pm is ModuleEngines || pm is ModuleRCS || pm is ModuleLight || pm is ModuleResourceIntake ||
+                        pm is ModuleDataTransmitter || pm is ModuleScienceExperiment ||
+                        tn == "ModuleSystemHeatSink" || tn == "ModuleSystemHeatExchanger" ||
+                        tn == "ModuleSystemHeatEngine" || tn == "ModuleSystemHeatConverter" ||
+                        tn.IndexOf("Fission", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        tn.IndexOf("Radioisotope", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        IsHardBlacklisted(tn, pm))
+                    {
+                        reason = "Unsupported on radiator: " + tn;
+                        return false;
+                    }
+                }
+            }
+            if (!hasRad) { reason = "No static radiator"; return false; }
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if this part is a standalone NearFutureElectrical decaying RTG (ModuleRadioisotopeGenerator)
+        /// safe to absorb into a weld Anchor.
+        /// </summary>
+        public static bool IsAbsorbableNfeRtgPart(Part part, out string reason)
+        {
+            reason = null;
+            if (part == null || part.partInfo == null) { reason = "Invalid part"; return false; }
+            if (part.CrewCapacity > 0 || part is CompoundPart) { reason = "Not a standalone RTG"; return false; }
+            SoftInterop.EnsureInitialized();
+            if (SoftInterop.NfeRtgType == null) { reason = "NFE not installed"; return false; }
+
+            bool hasRtg = false;
+            if (part.Modules != null)
+            {
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm == null) continue;
+                    string tn = pm.GetType().Name;
+                    if (SoftInterop.NfeRtgType.IsAssignableFrom(pm.GetType())) { hasRtg = true; continue; }
+                    if (pm is ModuleBPNPSymmetryMerge sm && sm.IsMerged) { reason = "Unmerge symmetry first"; return false; }
+                    if (pm is ModuleBPNPWeld w && w.IsWelded) { reason = "Already welded"; return false; }
+                    if (IsBlockedByConfig(tn)) { reason = "Blocked: " + tn; return false; }
+                    if (IsExplicitlyAllowedByConfig(tn)) continue;
+                    if (pm is ModuleEngines || pm is ModuleRCS || pm is ModuleLight || pm is ModuleActiveRadiator ||
+                        pm is ModuleDataTransmitter || pm is ModuleScienceExperiment ||
+                        tn.IndexOf("Fission", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        IsHardBlacklisted(tn, pm))
+                    {
+                        reason = "Unsupported on RTG: " + tn;
+                        return false;
+                    }
+                }
+            }
+            if (!hasRtg) { reason = "No ModuleRadioisotopeGenerator"; return false; }
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if this part is a standalone static non-animated science sensor (e.g. Thermometer, Barometer,
+        /// Accelerometer, Gravimeter, Atmosphere Sensor) safe to absorb into an Anchor when experimentID is unique.
+        /// </summary>
+        public static bool IsAbsorbableStaticSciencePart(Part part, out string reason)
+        {
+            reason = null;
+            if (part == null || part.partInfo == null) { reason = "Invalid part"; return false; }
+            if (part.CrewCapacity > 0 || part is CompoundPart) { reason = "Not a static sensor"; return false; }
+
+            bool hasSci = false;
+            if (part.Modules != null)
+            {
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm == null) continue;
+                    string tn = pm.GetType().Name;
+                    if (pm is ModuleScienceExperiment exp)
+                    {
+                        if (string.IsNullOrEmpty(exp.experimentID) || exp.requiresInventoryPart ||
+                            (exp.fxModuleIndices != null && exp.fxModuleIndices.Length > 0))
+                        {
+                            reason = "Animated/special experiment: " + (exp.experimentID ?? tn);
+                            return false;
+                        }
+                        hasSci = true;
+                        continue;
+                    }
+                    if (pm is ModuleBPNPSymmetryMerge sm && sm.IsMerged) { reason = "Unmerge symmetry first"; return false; }
+                    if (pm is ModuleBPNPWeld w && w.IsWelded) { reason = "Already welded"; return false; }
+                    if (IsBlockedByConfig(tn)) { reason = "Blocked: " + tn; return false; }
+                    if (IsExplicitlyAllowedByConfig(tn)) continue;
+                    if (pm is ModuleEngines || pm is ModuleRCS || pm is ModuleLight || pm is ModuleActiveRadiator ||
+                        pm is ModuleDataTransmitter || tn == "ModuleOrbitalSurveyor" || tn == "ModuleResourceScanner" ||
+                        tn.IndexOf("Fission", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        tn.IndexOf("Radioisotope", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        IsHardBlacklisted(tn, pm))
+                    {
+                        reason = "Unsupported on sensor: " + tn;
+                        return false;
+                    }
+                }
+            }
+            if (!hasSci) { reason = "No static science sensor"; return false; }
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if this part is a standalone static non-deployable antenna (ModuleDataTransmitter without
+        /// deploy animation) safe to absorb into a weld Anchor.
+        /// </summary>
+        public static bool IsAbsorbableStaticAntennaPart(Part part, out string reason)
+        {
+            reason = null;
+            if (part == null || part.partInfo == null) { reason = "Invalid part"; return false; }
+            if (part.CrewCapacity > 0 || part is CompoundPart) { reason = "Not a static antenna"; return false; }
+
+            bool hasAnt = false;
+            if (part.Modules != null)
+            {
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    PartModule pm = part.Modules[i];
+                    if (pm == null) continue;
+                    string tn = pm.GetType().Name;
+                    if (pm is ModuleDataTransmitter ant)
+                    {
+                        if (ant.animationModuleIndex >= 0 ||
+                            (ant.DeployFxModuleIndices != null && ant.DeployFxModuleIndices.Length > 0))
+                        {
+                            reason = "Animated antenna";
+                            return false;
+                        }
+                        hasAnt = true;
+                        continue;
+                    }
+                    if (pm is ModuleBPNPSymmetryMerge sm && sm.IsMerged) { reason = "Unmerge symmetry first"; return false; }
+                    if (pm is ModuleBPNPWeld w && w.IsWelded) { reason = "Already welded"; return false; }
+                    if (IsBlockedByConfig(tn)) { reason = "Blocked: " + tn; return false; }
+                    if (IsExplicitlyAllowedByConfig(tn)) continue;
+                    if (pm is ModuleEngines || pm is ModuleRCS || pm is ModuleLight || pm is ModuleActiveRadiator ||
+                        pm is ModuleScienceExperiment || tn == "ModuleDeployableReflector" ||
+                        tn.IndexOf("Fission", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        tn.IndexOf("Radioisotope", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        IsHardBlacklisted(tn, pm))
+                    {
+                        reason = "Unsupported on antenna: " + tn;
+                        return false;
+                    }
+                }
+            }
+            if (!hasAnt) { reason = "No static antenna"; return false; }
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if this part is a functional absorbable leaf part (RCS, static Light, fixed Radiator,
+        /// NFE decaying RTG, static Science Sensor, or static Antenna) absorbed via dynamic module attachment.
+        /// </summary>
+        public static bool IsAbsorbableFunctionalLeafPart(Part part, out string kind)
+        {
+            if (IsAbsorbableRcsPart(part, out _)) { kind = "RCS"; return true; }
+            if (IsAbsorbableStaticLightPart(part, out _)) { kind = "Light"; return true; }
+            if (IsAbsorbableStaticRadiatorPart(part, out _)) { kind = "Radiator"; return true; }
+            if (IsAbsorbableNfeRtgPart(part, out _)) { kind = "RTG"; return true; }
+            if (IsAbsorbableStaticSciencePart(part, out _)) { kind = "Sensor"; return true; }
+            if (IsAbsorbableStaticAntennaPart(part, out _)) { kind = "Antenna"; return true; }
+            kind = null;
+            return false;
+        }
+
+        /// <summary>
         /// Returns true if this part is safe to be ABSORBED into a welded assembly
-        /// (uncrewed passive structural/tank/battery/RW/RTG OR standalone single-block RCS thruster).
+        /// (uncrewed passive structural/tank/lifting-fuselage/static-wing/battery/RW/RTG/ore-tank OR
+        /// standalone absorbable RCS, static Light, fixed Radiator, NFE RTG, static Sensor, or static Antenna).
         /// </summary>
         public static bool IsWeldAbsorbablePart(Part part, out string reason)
         {
             if (IsWeldEligiblePart(part, out reason))
                 return true;
-            if (IsAbsorbableRcsPart(part, out string rcsReason))
-            {
-                reason = null;
-                return true;
-            }
-            // If part actually has ModuleRCS, surface the RCS-specific reason (e.g. "RCS Array active")
+            if (IsAbsorbableRcsPart(part, out string rcsReason)) { reason = null; return true; }
+            if (IsAbsorbableStaticLightPart(part, out _)) { reason = null; return true; }
+            if (IsAbsorbableStaticRadiatorPart(part, out _)) { reason = null; return true; }
+            if (IsAbsorbableNfeRtgPart(part, out _)) { reason = null; return true; }
+            if (IsAbsorbableStaticSciencePart(part, out string sciReason)) { reason = null; return true; }
+            if (IsAbsorbableStaticAntennaPart(part, out _)) { reason = null; return true; }
+
             if (part != null && part.FindModuleImplementing<ModuleRCS>() != null && !string.IsNullOrEmpty(rcsReason))
                 reason = rcsReason;
+            else if (part != null && part.FindModuleImplementing<ModuleScienceExperiment>() != null && !string.IsNullOrEmpty(sciReason))
+                reason = sciReason;
             return false;
         }
 
@@ -855,11 +1091,141 @@ namespace BestPartIsNoPart
             part != null && part.CrewCapacity <= 0 && HasCommandModule(part) && IsWeldAnchorEligiblePart(part, out _);
 
         /// <summary>
-        /// Returns true if this part is either a Crewed, Probe Command, or BPNP_PART_SAFETY anchorOnlyModule part (never absorbed).
+        /// Computes the world-space lift normal direction of a ModuleLiftingSurface on part.
+        /// </summary>
+        public static Vector3 GetLiftingSurfaceNormalWorld(Part part, ModuleLiftingSurface ls)
+        {
+            if (part == null || ls == null) return Vector3.up;
+            Transform tf = part.transform;
+            if (!string.IsNullOrEmpty(ls.transformName))
+            {
+                Transform named = part.FindModelTransform(ls.transformName);
+                if (named != null) tf = named;
+            }
+            Vector3 dir;
+            switch (ls.transformDir)
+            {
+                case ModuleLiftingSurface.TransformDir.X: dir = tf.right; break;
+                case ModuleLiftingSurface.TransformDir.Z: dir = tf.forward; break;
+                default: dir = tf.up; break;
+            }
+            if (ls.transformSign < 0f) dir = -dir;
+            return dir.sqrMagnitude > 1e-6f ? dir.normalized : Vector3.up;
+        }
+
+        /// <summary>
+        /// Validates aerodynamic compatibility when welding lifting-body fuselages or coplanar static wing panels.
+        /// - Anchor must carry ModuleLiftingSurface if any absorbed part carries ModuleLiftingSurface (never silently lose lift).
+        /// - Coplanar lift normals must align within ~20 deg (|dot| >= 0.94) and share useInternalDragModel &amp; liftingSurfaceCurve.
+        /// </summary>
+        public static bool AreLiftingSurfacesCompatibleForWeldBatch(Part anchor, IList<Part> absorbedParts, out string reason)
+        {
+            reason = null;
+            if (anchor == null || absorbedParts == null || absorbedParts.Count == 0) return true;
+
+            ModuleLiftingSurface anchorLs = anchor.FindModuleImplementing<ModuleLiftingSurface>();
+            Vector3 anchorNorm = anchorLs != null ? GetLiftingSurfaceNormalWorld(anchor, anchorLs) : Vector3.zero;
+
+            for (int i = 0; i < absorbedParts.Count; i++)
+            {
+                Part p = absorbedParts[i];
+                if (p == null) continue;
+                ModuleLiftingSurface pls = p.FindModuleImplementing<ModuleLiftingSurface>();
+                if (pls == null) continue;
+
+                if (anchorLs == null)
+                {
+                    reason = "Anchor lacks Lifting Surface (make lifting fuselage/wing the Anchor)";
+                    return false;
+                }
+                if (pls.useInternalDragModel != anchorLs.useInternalDragModel)
+                {
+                    reason = "Cannot mix lifting-body fuselage with wing drag-model surface";
+                    return false;
+                }
+                if (!string.Equals(pls.liftingSurfaceCurve ?? string.Empty, anchorLs.liftingSurfaceCurve ?? string.Empty, StringComparison.Ordinal))
+                {
+                    reason = "Lifting surface curve mismatch";
+                    return false;
+                }
+                Vector3 pNorm = GetLiftingSurfaceNormalWorld(p, pls);
+                if (Mathf.Abs(Vector3.Dot(anchorNorm, pNorm)) < 0.94f)
+                {
+                    reason = "Lifting surfaces not coplanar (aligned panels only)";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Validates that absorbed static science sensors do not duplicate an experimentID already on Anchor or another sensor.
+        /// </summary>
+        public static bool AreScienceExperimentsCompatibleForWeldBatch(Part anchor, IList<Part> absorbedParts, out string reason)
+        {
+            reason = null;
+            if (anchor == null || absorbedParts == null || absorbedParts.Count == 0) return true;
+
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            if (anchor.Modules != null)
+            {
+                for (int i = 0; i < anchor.Modules.Count; i++)
+                {
+                    if (anchor.Modules[i] is ModuleScienceExperiment exp && !string.IsNullOrEmpty(exp.experimentID))
+                        seenIds.Add(exp.experimentID);
+                }
+            }
+
+            for (int i = 0; i < absorbedParts.Count; i++)
+            {
+                Part p = absorbedParts[i];
+                if (p == null || p.Modules == null) continue;
+                for (int m = 0; m < p.Modules.Count; m++)
+                {
+                    if (p.Modules[m] is ModuleScienceExperiment exp && !string.IsNullOrEmpty(exp.experimentID))
+                    {
+                        if (!seenIds.Add(exp.experimentID))
+                        {
+                            reason = "Duplicate science sensor: " + exp.experimentID + " (weld unique sensors only)";
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if this part is a Crewed, Probe Command, Cargo Bay/Tube, Cargo Container, or config Anchor-Only part (never absorbed).
         /// </summary>
         public static bool IsAnchorOnlyPart(Part part) =>
-            part != null && (part.CrewCapacity > 0 || HasCommandModule(part) || HasAnchorOnlyConfigModule(part)) &&
+            part != null && (part.CrewCapacity > 0 || HasCommandModule(part) || HasCargoBayAnchorModule(part) ||
+                             HasInventoryContainerAnchorModule(part) || HasAnchorOnlyConfigModule(part)) &&
             IsWeldAnchorEligiblePartInternal(part, allowAlreadyWelded: true, out _);
+
+        /// <summary>
+        /// Returns true if Auto-Compact may automatically promote this Anchor-Only part as a weld root
+        /// (Crewed/Probe/Config anchors only — excludes Cargo Bays &amp; Cargo Containers so interior payloads are never auto-welded!).
+        /// </summary>
+        public static bool IsAutoCompactPromotableAnchor(Part part) =>
+            part != null && (part.CrewCapacity > 0 || HasCommandModule(part) || HasAnchorOnlyConfigModule(part)) &&
+            !HasCargoBayAnchorModule(part) && !HasInventoryContainerAnchorModule(part) &&
+            IsWeldAnchorEligiblePartInternal(part, allowAlreadyWelded: true, out _);
+
+        /// <summary>
+        /// Human-readable short tag for special Anchor-Only parts in the VectorHUD Studio.
+        /// </summary>
+        public static string GetAnchorKindLabel(Part part)
+        {
+            if (part == null) return string.Empty;
+            if (part.CrewCapacity > 0) return "CREWED ANCHOR";
+            if (HasCommandModule(part)) return "PROBE ANCHOR";
+            if (HasCargoBayAnchorModule(part)) return "BAY ANCHOR";
+            if (HasInventoryContainerAnchorModule(part)) return "CARGO ANCHOR";
+            if (HasAnchorOnlyConfigModule(part)) return "ANCHOR-ONLY";
+            if (IsRcsHostOnlyAnchorPart(part)) return "RCS HOST";
+            return string.Empty;
+        }
 
         private static bool HasCommandModule(Part part)
         {
@@ -867,6 +1233,37 @@ namespace BestPartIsNoPart
             for (int i = 0; i < part.Modules.Count; i++)
                 if (part.Modules[i] is ModuleCommand) return true;
             return false;
+        }
+
+        internal static bool HasCargoBayAnchorModule(Part part)
+        {
+            if (part == null || part.Modules == null) return false;
+            bool hasBay = false;
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                PartModule pm = part.Modules[i];
+                if (pm == null) continue;
+                if (pm is ModuleCargoBay) hasBay = true;
+                if (pm is ModuleProceduralFairing) return false;
+                string tn = pm.GetType().Name;
+                if (tn == "ProceduralFairingBase" || tn == "ProceduralFairingSide" || tn == "ProceduralPart")
+                    return false;
+            }
+            return hasBay;
+        }
+
+        internal static bool HasInventoryContainerAnchorModule(Part part)
+        {
+            if (part == null || part.Modules == null) return false;
+            bool hasInv = false;
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                PartModule pm = part.Modules[i];
+                if (pm == null) continue;
+                if (pm is ModuleInventoryPart) hasInv = true;
+                if (pm is ModuleScienceExperiment && part.CrewCapacity <= 0) return false; // Exclude kerbalEVA
+            }
+            return hasInv;
         }
 
         private static bool HasAnchorOnlyConfigModule(Part part)
@@ -884,7 +1281,7 @@ namespace BestPartIsNoPart
 
         /// <summary>
         /// Returns true if this part may serve as the surviving root Anchor of a welded assembly
-        /// (either any passive weldable part OR a safe Crewed habitat/lab/pod OR a safe Probe/Command Core).
+        /// (either any passive/lifting weldable part OR a safe Crewed habitat/lab/pod, Probe Core, Cargo Bay, or Cargo Container).
         /// </summary>
         public static bool IsWeldAnchorEligiblePart(Part part, out string reason) =>
             IsWeldAnchorEligiblePartInternal(part, allowAlreadyWelded: false, out reason);
@@ -896,7 +1293,9 @@ namespace BestPartIsNoPart
                 reason = "Invalid part";
                 return false;
             }
-            bool isSpecialAnchor = part.CrewCapacity > 0 || HasCommandModule(part) || HasAnchorOnlyConfigModule(part);
+            bool isSpecialAnchor = part.CrewCapacity > 0 || HasCommandModule(part) ||
+                                   HasCargoBayAnchorModule(part) || HasInventoryContainerAnchorModule(part) ||
+                                   HasAnchorOnlyConfigModule(part);
             if (!isSpecialAnchor)
                 return IsWeldEligiblePartInternal(part, allowAlreadyWelded, out reason);
 
@@ -939,7 +1338,7 @@ namespace BestPartIsNoPart
                         typeName.StartsWith("ModuleRobotic", StringComparison.Ordinal) ||
                         typeName.StartsWith("KSPWheel", StringComparison.Ordinal) ||
                         typeName.StartsWith("Procedural", StringComparison.Ordinal) ||
-                        typeName.StartsWith("FAR", StringComparison.Ordinal))
+                        typeName.StartsWith("FARControllable", StringComparison.Ordinal))
                     {
                         reason = "Unsupported on anchor: " + typeName;
                         return false;
@@ -1016,6 +1415,12 @@ namespace BestPartIsNoPart
                         reason = "Anchor-only module: " + typeName;
                         return false;
                     }
+                    if (pm is ModuleLiftingSurface && !(pm is ModuleControlSurface) && !(pm is ModuleAeroSurface))
+                        continue;
+                    if (typeName == "FARWingAerodynamicModel")
+                        continue;
+                    if (pm is ModuleFuelJettison)
+                        continue;
                     if (WeldExtraBlacklist.Contains(typeName) || pm is ModuleEngines || pm is ModuleRCS || pm is ModuleLight ||
                         typeName.IndexOf("Fission", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         typeName.IndexOf("Radioisotope", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -1044,11 +1449,12 @@ namespace BestPartIsNoPart
                 pm is ModuleInventoryPart)
                 return true;
 
-            // Prefix guards for modded robotics / FAR / KSPWheel / ProceduralParts
+            // Prefix guards for modded robotics / FAR control surfaces / KSPWheel / ProceduralParts
             if (typeName.StartsWith("ModuleRobotic", StringComparison.Ordinal) ||
                 typeName.StartsWith("KSPWheel", StringComparison.Ordinal) ||
                 typeName.StartsWith("Procedural", StringComparison.Ordinal) ||
-                typeName.StartsWith("FAR", StringComparison.Ordinal))
+                typeName.StartsWith("FARControllable", StringComparison.Ordinal) ||
+                typeName == "FARWingAerodynamicModel")
                 return true;
 
             return false;
