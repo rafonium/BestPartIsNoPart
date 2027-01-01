@@ -324,6 +324,7 @@ namespace BestPartIsNoPart
                 bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
                 if (wasBaked) ClearBakedMeshes();
                 ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
+                BPNPTransformUtils.SyncTpsOverlaysToIdenticalClones(part, _slotRoots);
                 PositionSlotsAndCoM();
                 BPNPTransformUtils.RefreshRcsModules(part, reinitWaterfallIfFlight: HighLogic.LoadedSceneIsFlight);
                 if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes)
@@ -429,6 +430,7 @@ namespace BestPartIsNoPart
                     CaptureParentAxisFromEditor();
 
                 _slotRoots = BPNPTransformUtils.RebuildIdenticalSlots(part, modelRoot, SlotPrefix, total);
+                BPNPTransformUtils.SyncTpsOverlaysToIdenticalClones(part, _slotRoots);
                 PositionSlotsAndCoM();
                 BPNPTransformUtils.ApplyUniformColliderLod(_slotRoots, optimizeColliders, 5);
                 _scaler.ApplyScaling(part, total, ref appliedResourceFactor);

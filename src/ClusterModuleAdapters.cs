@@ -164,6 +164,17 @@ namespace BestPartIsNoPart
         // Ferram Aerospace Research (FAR / FARContinued / FARRedux)
         public static bool IsFarInstalled;
 
+        // Mk3ShuttleTPS & NFLVSpaceplaneTPS (zero hard dependency)
+        public static Type Mk3TpsType;
+        public static FieldInfo Mk3TpsActive;
+        public static FieldInfo Mk3TpsBindMap;
+        public static FieldInfo Mk3TpsTuckProfile;
+        public static FieldInfo Mk3TpsMirrorSupport;
+        public static FieldInfo Mk3TpsVentralAxis;
+        public static FieldInfo Mk3TpsMirrorFlipped;
+        public static Type NflvSpTpsType;
+        public static FieldInfo NflvSpTpsActive;
+
         public static void EnsureInitialized()
         {
             if (_initialized) return;
@@ -405,6 +416,96 @@ namespace BestPartIsNoPart
                 AccessTools.TypeByName("FerramAerospaceResearch.FARPartGeometry.GeometryPartModule") != null ||
                 AccessTools.TypeByName("FerramAerospaceResearch.FARAeroComponents.FARVesselAero") != null ||
                 AccessTools.TypeByName("FerramAerospaceResearch.FARBaseAerodynamics") != null;
+
+            // Mk3ShuttleTPS & NFLVSpaceplaneTPS (optional thermal tile overlay mods)
+            Mk3TpsType = AccessTools.TypeByName("Mk3ShuttleTPS.ModuleMk3ShuttleTPS");
+            if (Mk3TpsType != null)
+            {
+                Mk3TpsActive = Mk3TpsType.GetField("tpsActive", any);
+                Mk3TpsBindMap = Mk3TpsType.GetField("bindMap", any);
+                Mk3TpsTuckProfile = Mk3TpsType.GetField("tpsTuckProfile", any);
+                Mk3TpsMirrorSupport = Mk3TpsType.GetField("tpsMirrorSupport", any);
+                Mk3TpsVentralAxis = Mk3TpsType.GetField("tpsVentralAxis", any);
+                Mk3TpsMirrorFlipped = Mk3TpsType.GetField("tpsMirrorFlipped", any);
+            }
+
+            NflvSpTpsType = AccessTools.TypeByName("NFLVSpaceplane.ModuleNFLVSpaceplaneTPS");
+            if (NflvSpTpsType != null)
+                NflvSpTpsActive = NflvSpTpsType.GetField("tpsActive", any);
+        }
+
+        /// <summary>
+        /// Reads live ModuleMk3ShuttleTPS or ModuleNFLVSpaceplaneTPS state without any hard DLL dependency.
+        /// Falls back cleanly to prefab / partConfig metadata for unstarted Pre-Launch parts.
+        /// </summary>
+        public static bool TryGetTpsOverlayInfo(
+            Part part,
+            out bool tpsActive,
+            out bool isMk3Tps,
+            out string bindMap,
+            out string tuckProfile,
+            out bool mirrorFlipped,
+            out Vector3 ventralAxis)
+        {
+            tpsActive = false;
+            isMk3Tps = false;
+            bindMap = string.Empty;
+            tuckProfile = string.Empty;
+            mirrorFlipped = false;
+            ventralAxis = Vector3.forward;
+
+            if (part == null || part.Modules == null) return false;
+            EnsureInitialized();
+            if (Mk3TpsType == null && NflvSpTpsType == null) return false;
+
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                PartModule pm = part.Modules[i];
+                if (pm == null) continue;
+                Type t = pm.GetType();
+
+                if (Mk3TpsType != null && Mk3TpsType.IsAssignableFrom(t))
+                {
+                    isMk3Tps = true;
+                    if (Mk3TpsActive != null && Mk3TpsActive.GetValue(pm) is bool act) tpsActive = act;
+                    bindMap = (Mk3TpsBindMap?.GetValue(pm) as string) ?? string.Empty;
+                    tuckProfile = (Mk3TpsTuckProfile?.GetValue(pm) as string) ?? string.Empty;
+                    bool mirrorSup = Mk3TpsMirrorSupport != null && Mk3TpsMirrorSupport.GetValue(pm) is bool ms && ms;
+                    if (mirrorSup && Mk3TpsMirrorFlipped != null && Mk3TpsMirrorFlipped.GetValue(pm) is bool mf)
+                        mirrorFlipped = mf;
+                    if (Mk3TpsVentralAxis != null && Mk3TpsVentralAxis.GetValue(pm) is Vector3 va && va.sqrMagnitude > 1e-6f)
+                        ventralAxis = va;
+
+                    // Fallback to prefab ModuleMk3ShuttleTPS for non-persistent KSPFields on unstarted Pre-Launch parts
+                    if ((string.IsNullOrEmpty(bindMap) || string.IsNullOrEmpty(tuckProfile)) &&
+                        part.partInfo != null && part.partInfo.partPrefab != null && part.partInfo.partPrefab.Modules != null)
+                    {
+                        var prefMods = part.partInfo.partPrefab.Modules;
+                        for (int k = 0; k < prefMods.Count; k++)
+                        {
+                            PartModule ppm = prefMods[k];
+                            if (ppm == null || !Mk3TpsType.IsAssignableFrom(ppm.GetType())) continue;
+                            if (string.IsNullOrEmpty(bindMap))
+                                bindMap = (Mk3TpsBindMap?.GetValue(ppm) as string) ?? string.Empty;
+                            if (string.IsNullOrEmpty(tuckProfile))
+                                tuckProfile = (Mk3TpsTuckProfile?.GetValue(ppm) as string) ?? string.Empty;
+                            if (Mk3TpsVentralAxis != null && Mk3TpsVentralAxis.GetValue(ppm) is Vector3 pva && pva.sqrMagnitude > 1e-6f)
+                                ventralAxis = pva;
+                            break;
+                        }
+                    }
+                    return true;
+                }
+
+                if (NflvSpTpsType != null && NflvSpTpsType.IsAssignableFrom(t))
+                {
+                    isMk3Tps = false;
+                    if (NflvSpTpsActive != null && NflvSpTpsActive.GetValue(pm) is bool act) tpsActive = act;
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>

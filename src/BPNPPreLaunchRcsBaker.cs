@@ -229,7 +229,8 @@ namespace BestPartIsNoPart
                 if (compRoot.parent != null &&
                     !usedSpecialAnchors.Contains(compRoot.parent) &&
                     BPNPPartSafety.IsAnchorOnlyPart(compRoot.parent) &&
-                    compRoot.parent.FindModuleImplementing<ModuleBPNPWeld>() != null)
+                    compRoot.parent.FindModuleImplementing<ModuleBPNPWeld>() != null &&
+                    BPNPPartSafety.AreTpsStatesCompatibleForWeld(compRoot.parent, compRoot, out _))
                 {
                     usedSpecialAnchors.Add(compRoot.parent);
                     anchor = compRoot.parent;
@@ -237,12 +238,14 @@ namespace BestPartIsNoPart
                 }
                 if (comp.Count < 2) continue;
 
-                // Build Cryo/SystemHeat-compatible BFS subtree strictly rooted at anchor
+                // Build Cryo/SystemHeat & TPS-compatible BFS subtree strictly rooted at anchor
                 var compSet = new HashSet<Part>(comp);
                 var bfs = new List<Part>(comp.Count - 1);
                 var bfsQ = new Queue<Part>();
                 var thermalCtx = default(BPNPPartSafety.CryoSystemHeatWeldContext);
                 thermalCtx.TryAccept(anchor, out _);
+                var tpsCtx = default(BPNPPartSafety.TpsWeldContext);
+                tpsCtx.TryAcceptAnchor(anchor, out _);
                 bfsQ.Enqueue(anchor);
                 while (bfsQ.Count > 0)
                 {
@@ -253,6 +256,7 @@ namespace BestPartIsNoPart
                         Part ch = cur.children[c];
                         if (ch == null || !compSet.Contains(ch)) continue;
                         if (!thermalCtx.TryAccept(ch, out _)) continue;
+                        if (!tpsCtx.TryAcceptAbsorbed(ch, out _)) continue;
                         bfs.Add(ch);
                         bfsQ.Enqueue(ch);
                     }
@@ -283,12 +287,15 @@ namespace BestPartIsNoPart
                 var liveAbs = new List<Part>(isl.Absorbed.Count);
                 var liveThermalCtx = default(BPNPPartSafety.CryoSystemHeatWeldContext);
                 liveThermalCtx.TryAccept(isl.Anchor, out _);
+                var liveTpsCtx = default(BPNPPartSafety.TpsWeldContext);
+                liveTpsCtx.TryAcceptAnchor(isl.Anchor, out _);
                 for (int k = 0; k < isl.Absorbed.Count; k++)
                 {
                     Part ap = isl.Absorbed[k];
                     if (ap != null && ship.Contains(ap) &&
                         BPNPPartSafety.IsWeldEligiblePart(ap, out _) &&
-                        liveThermalCtx.TryAccept(ap, out _))
+                        liveThermalCtx.TryAccept(ap, out _) &&
+                        liveTpsCtx.TryAcceptAbsorbed(ap, out _))
                     {
                         PrepareUnstartedPartForCapture(ap);
                         liveAbs.Add(ap);

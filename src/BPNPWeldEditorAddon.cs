@@ -837,6 +837,14 @@ namespace BestPartIsNoPart
                 return;
             }
 
+            if (!allAbsorbedAreRcs &&
+                !BPNPPartSafety.AreTpsStatesCompatibleForWeldBatch(uniqueRoot, _absorbedBfs, out string tpsErr))
+            {
+                _validationMsg = tpsErr ?? "Thermal Protection state mismatch.";
+                ComputeMassPreview();
+                return;
+            }
+
             if (rootIsRcsHostOnly && !allAbsorbedAreRcs)
             {
                 _validationMsg = $"'{uniqueRoot.partInfo.title}' is RCS Host-Only (select only RCS children).";
@@ -1270,12 +1278,14 @@ namespace BestPartIsNoPart
                 }
                 if (compRoot == null) continue;
 
-                // If attached directly to an eligible Crewed or Probe Anchor-Only part, include that Anchor as root!
+                // If attached directly to an eligible Crewed or Probe Anchor-Only part, include that Anchor as root
+                // (only if thermal/TPS compatible so a non-TPS probe core never strips Shuttle TPS from a TPS tank!).
                 Part anchor = compRoot;
                 if (compRoot.parent != null &&
                     !usedSpecialAnchors.Contains(compRoot.parent) &&
                     BPNPPartSafety.IsAnchorOnlyPart(compRoot.parent) &&
-                    compRoot.parent.FindModuleImplementing<ModuleBPNPWeld>() != null)
+                    compRoot.parent.FindModuleImplementing<ModuleBPNPWeld>() != null &&
+                    BPNPPartSafety.AreTpsStatesCompatibleForWeld(compRoot.parent, compRoot, out _))
                 {
                     usedSpecialAnchors.Add(compRoot.parent);
                     anchor = compRoot.parent;
@@ -1294,11 +1304,13 @@ namespace BestPartIsNoPart
                 var compSet = new HashSet<Part>(comp);
                 // Exclude any passive parts already claimed by Leaf Merge candidates if they are pure leaf radial duplicates?
                 // Actually: Auto-Compact runs Leaf Merges FIRST, and any remaining non-merged connected parts weld cleanly;
-                // build BFS strictly from anchor within compSet (respecting symmetry consistency).
+                // build BFS strictly from anchor within compSet (respecting Cryo/SystemHeat, TPS & symmetry consistency).
                 var bfs = new List<Part>(comp.Count - 1);
                 var bfsQ = new Queue<Part>();
                 var thermalCtx = default(BPNPPartSafety.CryoSystemHeatWeldContext);
                 thermalCtx.TryAccept(anchor, out _);
+                var tpsCtx = default(BPNPPartSafety.TpsWeldContext);
+                tpsCtx.TryAcceptAnchor(anchor, out _);
                 bfsQ.Enqueue(anchor);
                 while (bfsQ.Count > 0)
                 {
@@ -1308,7 +1320,8 @@ namespace BestPartIsNoPart
                     {
                         Part ch = cur.children[i];
                         if (ch != null && compSet.Contains(ch) && !claimedForPlan.Contains(ch) &&
-                            thermalCtx.TryAccept(ch, out _))
+                            thermalCtx.TryAccept(ch, out _) &&
+                            tpsCtx.TryAcceptAbsorbed(ch, out _))
                         {
                             bfs.Add(ch);
                             bfsQ.Enqueue(ch);

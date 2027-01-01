@@ -45,6 +45,12 @@ namespace BestPartIsNoPart
             public string DepthMaskShader = "DepthMask";
             public int DepthMaskMeshQueue = 1000;
             public int DepthMaskQueue = 1999;
+            public bool HasTpsOverlay;
+            public bool TpsActive;
+            public string TpsBindMap = string.Empty;
+            public string TpsTuckProfile = string.Empty;
+            public bool TpsMirrorFlipped;
+            public Vector3 TpsVentralAxis = Vector3.forward;
             public ConfigNode VisualDiff;
             public ConfigNode OrigPartSnapshot;
         }
@@ -309,6 +315,12 @@ namespace BestPartIsNoPart
                     DepthMaskShader = wn.GetValue("dmShader") ?? "DepthMask",
                     DepthMaskMeshQueue = ParseInt(wn, "dmMeshQ", 1000),
                     DepthMaskQueue = ParseInt(wn, "dmMaskQ", 1999),
+                    HasTpsOverlay = ParseBool(wn, "tpsHas", false),
+                    TpsActive = ParseBool(wn, "tpsOn", false),
+                    TpsBindMap = wn.GetValue("tpsBind") ?? string.Empty,
+                    TpsTuckProfile = wn.GetValue("tpsTuck") ?? string.Empty,
+                    TpsMirrorFlipped = ParseBool(wn, "tpsFlip", false),
+                    TpsVentralAxis = wn.HasValue("tpsAxis") ? KSPUtil.ParseVector3(wn.GetValue("tpsAxis")) : Vector3.forward,
                     VisualDiff = wn.GetNode("VIS")?.CreateCopy(),
                     OrigPartSnapshot = wn.GetNode("ORIG_PART")?.CreateCopy()
                 };
@@ -479,6 +491,18 @@ namespace BestPartIsNoPart
                     if (!string.IsNullOrEmpty(r.DepthMaskShader) && r.DepthMaskShader != "DepthMask") wn.AddValue("dmShader", r.DepthMaskShader);
                     if (r.DepthMaskMeshQueue != 1000) wn.AddValue("dmMeshQ", r.DepthMaskMeshQueue);
                     if (r.DepthMaskQueue != 1999) wn.AddValue("dmMaskQ", r.DepthMaskQueue);
+                }
+                if (r.HasTpsOverlay)
+                {
+                    wn.AddValue("tpsHas", true);
+                    wn.AddValue("tpsOn", r.TpsActive);
+                    if (!string.IsNullOrEmpty(r.TpsBindMap)) wn.AddValue("tpsBind", r.TpsBindMap);
+                    if (!string.IsNullOrEmpty(r.TpsTuckProfile)) wn.AddValue("tpsTuck", r.TpsTuckProfile);
+                    if (r.TpsMirrorFlipped)
+                    {
+                        wn.AddValue("tpsFlip", true);
+                        wn.AddValue("tpsAxis", KSPUtil.WriteVector(r.TpsVentralAxis));
+                    }
                 }
                 if (r.VisualDiff != null) wn.AddNode(r.VisualDiff.CreateCopy());
                 if (r.OrigPartSnapshot != null) wn.AddNode(r.OrigPartSnapshot.CreateCopy());
@@ -794,10 +818,20 @@ namespace BestPartIsNoPart
                         DepthMaskShader = r.DepthMaskShader,
                         DepthMaskMeshQueue = r.DepthMaskMeshQueue,
                         DepthMaskQueue = r.DepthMaskQueue,
+                        HasTpsOverlay = r.HasTpsOverlay,
+                        TpsActive = r.TpsActive,
+                        TpsBindMap = r.TpsBindMap,
+                        TpsTuckProfile = r.TpsTuckProfile,
+                        TpsMirrorFlipped = r.TpsMirrorFlipped,
+                        TpsVentralAxis = r.TpsVentralAxis,
                         VisualDiff = r.VisualDiff?.CreateCopy(),
                         OrigPartSnapshot = r.OrigPartSnapshot?.CreateCopy()
                     });
                 }
+                // Strip inherited BPNP_WELD_* slots from the copy BEFORE copy.OnStart() runs so Anchor modules
+                // (e.g. ModuleMk3ShuttleTPS, B9PartSwitch, TweakScale) inspect only the pure Anchor modelRoot;
+                // copy.ModuleBPNPWeld.OnStart() will rebuild every slot cleanly right afterward!
+                copy.ClearWeldedGeometry();
                 copy._rcsGroups.Clear();
                 for (int i = 0; i < _rcsGroups.Count; i++)
                 {
@@ -1010,6 +1044,8 @@ namespace BestPartIsNoPart
                     AvailablePart ap = PartLoader.getPartInfoByName(rec.PartName);
                     BPNPTransformUtils.ApplyVisualDiff(part, ap, tf, rec.VisualDiff);
                 }
+                if (rec.HasTpsOverlay)
+                    BPNPTransformUtils.ApplyTpsOverlayToSlot(tf, rec.TpsActive, rec.TpsBindMap, rec.TpsTuckProfile, rec.TpsMirrorFlipped, rec.TpsVentralAxis);
                 ApplyDepthMaskToSlot(tf, rec);
                 ApplyRcsTransformNamesForSlot(i, tf);
             }
@@ -1094,6 +1130,13 @@ namespace BestPartIsNoPart
                 !BPNPPartSafety.AreCryoAndSystemHeatCompatibleForWeldBatch(part, absorbedBfs, out string cryoErr))
             {
                 error = cryoErr ?? "Cryo/SystemHeat incompatibility.";
+                return false;
+            }
+
+            if (!allAbsorbedAreRcs &&
+                !BPNPPartSafety.AreTpsStatesCompatibleForWeldBatch(part, absorbedBfs, out string tpsErr))
+            {
+                error = tpsErr ?? "Thermal Protection state mismatch.";
                 return false;
             }
 
@@ -1213,6 +1256,9 @@ namespace BestPartIsNoPart
                 int dmMeshQ = 1000, dmMaskQ = 1999;
                 SoftInterop.TryReadDepthMaskConfig(p, out dmMask, out dmBody, out dmShader, out dmMeshQ, out dmMaskQ);
 
+                bool hasMk3Tps = SoftInterop.TryGetTpsOverlayInfo(p, out bool tpsAct, out bool isMk3Tps,
+                    out string tpsBind, out string tpsTuck, out bool tpsFlip, out Vector3 tpsAxis) && isMk3Tps;
+
                 float tsScale = BPNPTransformUtils.GetTweakScaleFactor(p);
 
                 _weldedParts.Add(new WeldedPartRecord
@@ -1236,6 +1282,12 @@ namespace BestPartIsNoPart
                     DepthMaskShader = dmShader,
                     DepthMaskMeshQueue = dmMeshQ,
                     DepthMaskQueue = dmMaskQ,
+                    HasTpsOverlay = hasMk3Tps,
+                    TpsActive = tpsAct,
+                    TpsBindMap = tpsBind,
+                    TpsTuckProfile = tpsTuck,
+                    TpsMirrorFlipped = tpsFlip,
+                    TpsVentralAxis = tpsAxis,
                     VisualDiff = visNode,
                     OrigPartSnapshot = origSnap
                 });
@@ -1441,7 +1493,9 @@ namespace BestPartIsNoPart
             }
             else
             {
-                bool skipDragCubeUpdate = allPhysicslessOrRcs || BPNPPartSafety.IsProceduralOrFairingHost(part);
+                bool skipDragCubeUpdate = allPhysicslessOrRcs ||
+                                          BPNPPartSafety.IsProceduralOrFairingHost(part) ||
+                                          part.FindModuleImplementing<ModuleCargoBay>() != null;
                 RebuildWeldedGeometry(recalculateDragCubes: !skipDragCubeUpdate);
                 if (_rcsGroups.Count > 0)
                 {
@@ -1570,6 +1624,9 @@ namespace BestPartIsNoPart
                 int dmMeshQ = 1000, dmMaskQ = 1999;
                 SoftInterop.TryReadDepthMaskConfig(p, out dmMask, out dmBody, out dmShader, out dmMeshQ, out dmMaskQ);
 
+                bool hasMk3Tps = SoftInterop.TryGetTpsOverlayInfo(p, out bool tpsAct, out bool isMk3Tps,
+                    out string tpsBind, out string tpsTuck, out bool tpsFlip, out Vector3 tpsAxis) && isMk3Tps;
+
                 float tsScale = BPNPTransformUtils.GetTweakScaleFactor(p);
 
                 _weldedParts.Add(new WeldedPartRecord
@@ -1593,6 +1650,12 @@ namespace BestPartIsNoPart
                     DepthMaskShader = dmShader,
                     DepthMaskMeshQueue = dmMeshQ,
                     DepthMaskQueue = dmMaskQ,
+                    HasTpsOverlay = hasMk3Tps,
+                    TpsActive = tpsAct,
+                    TpsBindMap = tpsBind,
+                    TpsTuckProfile = tpsTuck,
+                    TpsMirrorFlipped = tpsFlip,
+                    TpsVentralAxis = tpsAxis,
                     VisualDiff = visNode,
                     OrigPartSnapshot = origSnap
                 });
@@ -1866,7 +1929,10 @@ namespace BestPartIsNoPart
                 }
             }
 
-            if (!allWerePhysicslessOrRcs && !BPNPPartSafety.IsProceduralOrFairingHost(part) && part.DragCubes != null)
+            if (!allWerePhysicslessOrRcs &&
+                !BPNPPartSafety.IsProceduralOrFairingHost(part) &&
+                part.FindModuleImplementing<ModuleCargoBay>() == null &&
+                part.DragCubes != null)
                 part.DragCubes.ForceUpdate(true, true, false);
 
             ApplyWeldedVariantLock(false);
@@ -1972,6 +2038,9 @@ namespace BestPartIsNoPart
 
                 if (rec.VisualDiff != null)
                     BPNPTransformUtils.ApplyVisualDiff(part, ap, slotTf, rec.VisualDiff);
+
+                if (rec.HasTpsOverlay)
+                    BPNPTransformUtils.ApplyTpsOverlayToSlot(slotTf, rec.TpsActive, rec.TpsBindMap, rec.TpsTuckProfile, rec.TpsMirrorFlipped, rec.TpsVentralAxis);
 
                 ApplyDepthMaskToSlot(slotTf, rec);
                 ApplyRcsTransformNamesForSlot(i, slotTf);
@@ -3501,6 +3570,7 @@ namespace BestPartIsNoPart
                         pm is ModulePartVariants ||
                         (SoftInterop.B9PartSwitchType != null && SoftInterop.B9PartSwitchType.IsAssignableFrom(t)) ||
                         (SoftInterop.TweakScaleType != null && SoftInterop.TweakScaleType.IsAssignableFrom(t)) ||
+                        (SoftInterop.Mk3TpsType != null && SoftInterop.Mk3TpsType.IsAssignableFrom(t)) ||
                         (SoftInterop.ProceduralPartType != null && SoftInterop.ProceduralPartType.IsAssignableFrom(t)) ||
                         string.Equals(t.Namespace, "ProceduralParts", StringComparison.Ordinal);
 

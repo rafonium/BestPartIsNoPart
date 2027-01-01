@@ -6,7 +6,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/KSP-1.12.5-0f172a?style=flat-square" alt="KSP 1.12.5">
-  <img src="https://img.shields.io/badge/version-2.8.0-0284c7?style=flat-square" alt="Version 2.8.0">
+  <img src="https://img.shields.io/badge/version-2.8.1-0284c7?style=flat-square" alt="Version 2.8.1">
   <img src="https://img.shields.io/badge/.NET-4.7.2-1e293b?style=flat-square" alt=".NET 4.7.2">
   <img src="https://img.shields.io/badge/Harmony-24%20hooks-334155?style=flat-square" alt="24 Harmony hooks">
   <img src="https://img.shields.io/badge/ModuleManager-4.2%2B-334155?style=flat-square" alt="ModuleManager 4.2+">
@@ -41,7 +41,7 @@ Every tool is reversible through Part Action Window actions or editor `Ctrl+Z` u
 | Target game | Kerbal Space Program 1.12.5 |
 | Runtime framework | .NET Framework 4.7.2 |
 | Hard dependencies | `ModuleManager` 4.2 or newer, `000_Harmony` |
-| Soft-optional integrations | TweakScale, B9PartSwitch, Waterfall, SystemHeat, CryoTanks, DynamicBatteryStorage, InternalRCS, ProceduralParts, ProceduralFairings, DeployableEngines, ReStock, FarFutureTechnologies, Kopernicus, z_BetterRCS, FARRedux, MechJeb2, ExtraplanetaryLaunchpads, Keelworks |
+| Soft-optional integrations | TweakScale, B9PartSwitch, Waterfall, SystemHeat, CryoTanks, DynamicBatteryStorage, InternalRCS, Mk3ShuttleTPS, NFLVSpaceplane, ProceduralParts, ProceduralFairings, DeployableEngines, ReStock, FarFutureTechnologies, Kopernicus, z_BetterRCS, FARRedux, MechJeb2, ExtraplanetaryLaunchpads, Keelworks |
 | Editor HUD hotkey | `Alt+W` in VAB and SPH for the 4-tab Weld, Optimizer, Cluster Studio, and Smart RCS Balancer HUD |
 | Runtime guards panel | Stock Difficulty Options under `BestPartIsNoPart` |
 
@@ -141,7 +141,7 @@ Configure five optional runtime systems under `ESC`, `Settings`, `Difficulty Opt
 
 ## Compatibility and exclusions
 
-- **Automatic safety exclusions.** Wings, control surfaces, FAR modules, wheels and `KSPWheel`, landing legs, decouplers, docking ports, parachutes and `RealChute`, launch clamps, robotics, science experiments, resource converters, harvesters, `ModuleCometDrill`, active SystemHeat machines `ModuleSystemHeatSink`, `ModuleSystemHeatExchanger`, `ModuleSystemHeatEngine`, `ModuleSystemHeatBaseConverterAdapter`, `ModuleSystemHeatFissionFuelContainer`, and `ModuleSystemHeatCometHarvester`, cargo inventories, struts, and fuel lines are blocked from Merge and Weld. `ProceduralPart` tanks and cones plus Stock and `ProceduralFairings` base rings are supported strictly as RCS-Host-Only Anchors and are never absorbed structurally. `SSTUModularEngineCluster` parts are excluded from Engine Cluster.
+- **Automatic safety exclusions and config overrides.** Wings, control surfaces, FAR modules, wheels and `KSPWheel`, landing legs, decouplers, docking ports, parachutes and `RealChute`, launch clamps, robotics, science experiments, resource converters, harvesters, `ModuleCometDrill`, active SystemHeat machines `ModuleSystemHeatSink`, `ModuleSystemHeatExchanger`, `ModuleSystemHeatEngine`, `ModuleSystemHeatBaseConverterAdapter`, `ModuleSystemHeatFissionFuelContainer`, and `ModuleSystemHeatCometHarvester`, cargo inventories, struts, and fuel lines are blocked from Merge and Weld. `Mk3ShuttleTPS` and `NFLVSpaceplaneTPS` thermal-coated tanks, adapters, mounts, batteries, and RCS parts are supported natively with full `bindMap`, `tpsTuckProfile`, mirror-mesh replay, and thermal-state consistency checks. `ProceduralPart` tanks and cones plus Stock and `ProceduralFairings` base rings are supported strictly as RCS-Host-Only Anchors and are never absorbed structurally. Third-party module rules can also be extended via `BPNP_PART_SAFETY` (`allowModule`, `anchorOnlyModule`, `blockModule`) in `BestPartIsNoPart_SafetyCompat.cfg`. `SSTUModularEngineCluster` parts are excluded from Engine Cluster.
 - **Mesh baker safeguards.** `BPNPStaticMeshBaker` skips non-readable meshes, negative-determinant mirrored parts, animated hierarchies, `Waterfall_FX_*`, `ModuleLight` lens and flare renderers, and engine merges.
 
 ## Installation
@@ -157,6 +157,7 @@ GameData/
     │   ├── BestPartIsNoPart_DeployableArray.cfg
     │   ├── BestPartIsNoPart_EngineCluster.cfg
     │   ├── BestPartIsNoPart_RcsArray.cfg
+    │   ├── BestPartIsNoPart_SafetyCompat.cfg
     │   ├── BestPartIsNoPart_SymmetryMerge.cfg
     │   └── BestPartIsNoPart_Weld.cfg
     ├── BestPartIsNoPart.dll

@@ -76,11 +76,9 @@ namespace BestPartIsNoPart
             "ModuleConformalDecal",
             "ModuleAblativeDecal",
             "ModuleAblativeDecalFinish",
-            "ModuleMk3ShuttleTPS",
             "SmartSensorModuleBase",
             "Valve",
             "ModuleTundraRCSAnimation",
-            "ModuleTundraSoot",
             "LifeSupportModule",
             "CModuleStrut",
             "CModuleFuelLine",
@@ -88,6 +86,70 @@ namespace BestPartIsNoPart
             "WBIPropSpinner",
             "WBIHoverController"
         };
+
+        // Optional data-driven compatibility overrides loaded once from BPNP_PART_SAFETY {} ConfigNodes
+        // (lets users/modpacks allow, anchor-only, or block any third-party PartModule via MM patch without recompiling!)
+        private static bool _cfgOverridesLoaded;
+        private static readonly HashSet<string> CfgAllowModules = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly HashSet<string> CfgAnchorOnlyModules = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly HashSet<string> CfgBlockModules = new HashSet<string>(StringComparer.Ordinal);
+
+        private static void EnsureConfigOverridesLoaded()
+        {
+            if (_cfgOverridesLoaded) return;
+            if (GameDatabase.Instance == null) return;
+            _cfgOverridesLoaded = true;
+
+            try
+            {
+                ConfigNode[] nodes = GameDatabase.Instance.GetConfigNodes("BPNP_PART_SAFETY");
+                if (nodes == null || nodes.Length == 0) return;
+
+                for (int i = 0; i < nodes.Length; i++)
+                {
+                    ConfigNode n = nodes[i];
+                    if (n == null) continue;
+                    string[] allows = n.GetValues("allowModule");
+                    for (int k = 0; k < allows.Length; k++)
+                        if (!string.IsNullOrEmpty(allows[k])) CfgAllowModules.Add(allows[k].Trim());
+
+                    string[] anchors = n.GetValues("anchorOnlyModule");
+                    for (int k = 0; k < anchors.Length; k++)
+                        if (!string.IsNullOrEmpty(anchors[k])) CfgAnchorOnlyModules.Add(anchors[k].Trim());
+
+                    string[] blocks = n.GetValues("blockModule");
+                    for (int k = 0; k < blocks.Length; k++)
+                        if (!string.IsNullOrEmpty(blocks[k])) CfgBlockModules.Add(blocks[k].Trim());
+                }
+
+                if (CfgAllowModules.Count > 0 || CfgAnchorOnlyModules.Count > 0 || CfgBlockModules.Count > 0)
+                {
+                    Debug.Log($"[BestPartIsNoPart] Loaded BPNP_PART_SAFETY overrides: allow={CfgAllowModules.Count}, anchorOnly={CfgAnchorOnlyModules.Count}, block={CfgBlockModules.Count}.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[BestPartIsNoPart] Failed to load BPNP_PART_SAFETY overrides: " + ex.Message);
+            }
+        }
+
+        private static bool IsExplicitlyAllowedByConfig(string typeName)
+        {
+            EnsureConfigOverridesLoaded();
+            return CfgAllowModules.Count > 0 && CfgAllowModules.Contains(typeName);
+        }
+
+        private static bool IsAnchorOnlyByConfig(string typeName)
+        {
+            EnsureConfigOverridesLoaded();
+            return CfgAnchorOnlyModules.Count > 0 && CfgAnchorOnlyModules.Contains(typeName);
+        }
+
+        private static bool IsBlockedByConfig(string typeName)
+        {
+            EnsureConfigOverridesLoaded();
+            return CfgBlockModules.Count > 0 && CfgBlockModules.Contains(typeName);
+        }
 
         // Additional modules disallowed for Structural/Tank Multi-Select Weld (but allowed in SymmetryMerge!)
         // Note: ModuleReactionWheel and always-on zero-input RTG ModuleGenerator ARE absorbed cleanly by ModuleBPNPWeld!
@@ -160,6 +222,13 @@ namespace BestPartIsNoPart
                         reason = "Unweld assembly first";
                         return false;
                     }
+                    if (IsBlockedByConfig(typeName))
+                    {
+                        reason = "Blocked by BPNP_PART_SAFETY: " + typeName;
+                        return false;
+                    }
+                    if (IsExplicitlyAllowedByConfig(typeName))
+                        continue;
                     if (IsHardBlacklisted(typeName, pm))
                     {
                         reason = "Unsupported module: " + typeName;
@@ -171,12 +240,13 @@ namespace BestPartIsNoPart
             return true;
         }
 
-        // Modules disallowed even on a Crewed Anchor-Only Part (physics/propulsion/aero/docking/staging/robotics)
+        // Modules disallowed even on a Crewed/Probe Anchor-Only Part (physics/propulsion/control-surface/docking/staging/robotics).
+        // Note: Passive capsule/fuselage body-lift ModuleLiftingSurface (e.g. Mk1-3 Pod, Mk2 Crew Cabin, OPT Cockpits)
+        // IS permitted on Crewed/Probe Anchors because the Anchor retains its own ModuleLiftingSurface & meshes intact!
         private static readonly HashSet<string> CrewedAnchorBlacklist = new HashSet<string>(StringComparer.Ordinal)
         {
             "ModuleEngines",
             "ModuleEnginesFX",
-            "ModuleLiftingSurface",
             "ModuleControlSurface",
             "ModuleAeroSurface",
             "FARWingAerodynamicModel",
@@ -369,6 +439,18 @@ namespace BestPartIsNoPart
                         }
                         continue;
                     }
+                    if (IsBlockedByConfig(typeName))
+                    {
+                        reason = "Blocked by BPNP_PART_SAFETY: " + typeName;
+                        return false;
+                    }
+                    if (IsExplicitlyAllowedByConfig(typeName))
+                        continue;
+                    if (IsAnchorOnlyByConfig(typeName))
+                    {
+                        reason = "Anchor-only module: " + typeName;
+                        return false;
+                    }
                     if (RcsAbsorbExtraBlacklist.Contains(typeName) || pm is ModuleEngines || pm is ModuleLight ||
                         typeName.IndexOf("Fission", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         typeName.IndexOf("Radioisotope", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -469,6 +551,10 @@ namespace BestPartIsNoPart
                         hasAllowedHostFeature = true;
                     }
 
+                    if (IsBlockedByConfig(typeName))
+                        return false;
+                    if (IsExplicitlyAllowedByConfig(typeName))
+                        continue;
                     if (RcsHostBlacklist.Contains(typeName) ||
                         pm is ModuleEngines || pm is ModuleControlSurface || pm is ModuleAeroSurface ||
                         pm is ModuleWheelBase || pm is ModuleDeployablePart ||
@@ -655,6 +741,92 @@ namespace BestPartIsNoPart
         }
 
         /// <summary>
+        /// Stateful Thermal Protection System (ModuleMk3ShuttleTPS / ModuleNFLVSpaceplaneTPS) validator for welds.
+        /// Ensures:
+        ///   - All TPS-capable structural/tank parts in one welded assembly share the same active TPS state
+        ///     (all Shuttle TPS or all Standard) so thermal limits stay physically honest and reentry-safe.
+        ///   - A non-TPS Anchor never silently strips Shuttle TPS heat protection from an absorbed TPS-active tank.
+        ///   - A TPS-active Anchor CAN freely absorb non-TPS passive internals (batteries, RW, RTGs, RCS, adapters).
+        /// </summary>
+        internal struct TpsWeldContext
+        {
+            public bool AnchorSet;
+            public bool AnchorHasTps;
+            public bool SawTps;
+            public bool ExpectedTpsActive;
+
+            public bool TryAcceptAnchor(Part anchor, out string reason)
+            {
+                reason = null;
+                AnchorSet = true;
+                if (anchor != null && SoftInterop.TryGetTpsOverlayInfo(anchor, out bool act, out _, out _, out _, out _, out _))
+                {
+                    AnchorHasTps = true;
+                    SawTps = true;
+                    ExpectedTpsActive = act;
+                }
+                else
+                {
+                    AnchorHasTps = false;
+                }
+                return true;
+            }
+
+            public bool TryAcceptAbsorbed(Part part, out string reason)
+            {
+                reason = null;
+                if (part == null) return true;
+                if (!SoftInterop.TryGetTpsOverlayInfo(part, out bool pAct, out _, out _, out _, out _, out _))
+                    return true;
+
+                if (AnchorSet && !AnchorHasTps && pAct)
+                {
+                    reason = "Anchor lacks Shuttle TPS (use a TPS part as Anchor or switch to Standard)";
+                    return false;
+                }
+
+                if (!SawTps)
+                {
+                    SawTps = true;
+                    ExpectedTpsActive = pAct;
+                }
+                else if (pAct != ExpectedTpsActive)
+                {
+                    reason = "Thermal Protection mismatch (match Shuttle TPS / Standard first)";
+                    return false;
+                }
+
+                return true;
+            }
+        }
+
+        public static bool AreTpsStatesCompatibleForWeldBatch(Part anchor, IList<Part> absorbedParts, out string reason)
+        {
+            reason = null;
+            var ctx = default(TpsWeldContext);
+            if (!ctx.TryAcceptAnchor(anchor, out reason)) return false;
+
+            if (absorbedParts != null)
+            {
+                for (int i = 0; i < absorbedParts.Count; i++)
+                {
+                    Part p = absorbedParts[i];
+                    if (p == null) continue;
+                    if (IsAbsorbableRcsPart(p, out _)) continue;
+                    if (!ctx.TryAcceptAbsorbed(p, out reason)) return false;
+                }
+            }
+            return true;
+        }
+
+        public static bool AreTpsStatesCompatibleForWeld(Part anchor, Part absorbed, out string reason)
+        {
+            var ctx = default(TpsWeldContext);
+            if (!ctx.TryAcceptAnchor(anchor, out reason)) return false;
+            return ctx.TryAcceptAbsorbed(absorbed, out reason);
+        }
+
+        /// <summary>
         /// Returns true if this part may host absorbed RCS thrusters (either any normal Weld Anchor
         /// OR an RCS-Host-Only Anchor like a Cargo Bay / Lifting Fuselage / Intake).
         /// </summary>
@@ -683,16 +855,30 @@ namespace BestPartIsNoPart
             part != null && part.CrewCapacity <= 0 && HasCommandModule(part) && IsWeldAnchorEligiblePart(part, out _);
 
         /// <summary>
-        /// Returns true if this part is either a Crewed or Probe Command Anchor-Only part (never absorbed).
+        /// Returns true if this part is either a Crewed, Probe Command, or BPNP_PART_SAFETY anchorOnlyModule part (never absorbed).
         /// </summary>
         public static bool IsAnchorOnlyPart(Part part) =>
-            part != null && (part.CrewCapacity > 0 || HasCommandModule(part)) && IsWeldAnchorEligiblePartInternal(part, allowAlreadyWelded: true, out _);
+            part != null && (part.CrewCapacity > 0 || HasCommandModule(part) || HasAnchorOnlyConfigModule(part)) &&
+            IsWeldAnchorEligiblePartInternal(part, allowAlreadyWelded: true, out _);
 
         private static bool HasCommandModule(Part part)
         {
             if (part == null || part.Modules == null) return false;
             for (int i = 0; i < part.Modules.Count; i++)
                 if (part.Modules[i] is ModuleCommand) return true;
+            return false;
+        }
+
+        private static bool HasAnchorOnlyConfigModule(Part part)
+        {
+            EnsureConfigOverridesLoaded();
+            if (CfgAnchorOnlyModules.Count == 0 || part == null || part.Modules == null) return false;
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                PartModule pm = part.Modules[i];
+                if (pm != null && CfgAnchorOnlyModules.Contains(pm.GetType().Name))
+                    return true;
+            }
             return false;
         }
 
@@ -710,7 +896,7 @@ namespace BestPartIsNoPart
                 reason = "Invalid part";
                 return false;
             }
-            bool isSpecialAnchor = part.CrewCapacity > 0 || HasCommandModule(part);
+            bool isSpecialAnchor = part.CrewCapacity > 0 || HasCommandModule(part) || HasAnchorOnlyConfigModule(part);
             if (!isSpecialAnchor)
                 return IsWeldEligiblePartInternal(part, allowAlreadyWelded, out reason);
 
@@ -739,8 +925,15 @@ namespace BestPartIsNoPart
                         reason = "Already welded (Unweld first)";
                         return false;
                     }
+                    if (IsBlockedByConfig(typeName))
+                    {
+                        reason = "Blocked by BPNP_PART_SAFETY: " + typeName;
+                        return false;
+                    }
+                    if (IsExplicitlyAllowedByConfig(typeName) || IsAnchorOnlyByConfig(typeName))
+                        continue;
                     if (CrewedAnchorBlacklist.Contains(typeName) ||
-                        pm is ModuleEngines || pm is ModuleLiftingSurface ||
+                        pm is ModuleEngines || pm is ModuleControlSurface || pm is ModuleAeroSurface ||
                         pm is ModuleWheelBase || pm is ModuleDecouple || pm is ModuleAnchoredDecoupler ||
                         pm is ModuleDockingNode || pm is ModuleParachute || pm is ModuleProceduralFairing ||
                         typeName.StartsWith("ModuleRobotic", StringComparison.Ordinal) ||
@@ -810,6 +1003,18 @@ namespace BestPartIsNoPart
                             return false;
                         }
                         continue;
+                    }
+                    if (IsBlockedByConfig(typeName))
+                    {
+                        reason = "Blocked by BPNP_PART_SAFETY: " + typeName;
+                        return false;
+                    }
+                    if (IsExplicitlyAllowedByConfig(typeName))
+                        continue;
+                    if (IsAnchorOnlyByConfig(typeName))
+                    {
+                        reason = "Anchor-only module: " + typeName;
+                        return false;
                     }
                     if (WeldExtraBlacklist.Contains(typeName) || pm is ModuleEngines || pm is ModuleRCS || pm is ModuleLight ||
                         typeName.IndexOf("Fission", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -1258,7 +1463,8 @@ namespace BestPartIsNoPart
             Transform prefabModel = ClusterGeometryBuilder.FindPrefabModelRoot(part);
             if (liveModel == null || prefabModel == null) return;
 
-            CaptureVisualDiffRecursive(prefabModel, liveModel, string.Empty, dst);
+            bool skipTpsSubtrees = SoftInterop.TryGetTpsOverlayInfo(part, out _, out bool isMk3Tps, out _, out _, out _, out _) && isMk3Tps;
+            CaptureVisualDiffRecursive(prefabModel, liveModel, string.Empty, dst, skipTpsSubtrees);
         }
 
         /// <summary>
@@ -1315,16 +1521,70 @@ namespace BestPartIsNoPart
             return true;
         }
 
-        private static void CaptureVisualDiffRecursive(Transform pref, Transform live, string idxPath, ConfigNode dst)
+        private static bool IsTpsManagedTransformName(string name)
         {
-            int count = Mathf.Min(pref.childCount, live.childCount);
-            for (int i = 0; i < count; i++)
+            if (string.IsNullOrEmpty(name)) return false;
+            return name.StartsWith("TPS_", StringComparison.Ordinal) ||
+                   name.StartsWith("Mk3ShuttleTPS/", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "Mk3TPS_Root", StringComparison.Ordinal);
+        }
+
+        private static void CaptureVisualDiffRecursive(Transform pref, Transform live, string idxPath, ConfigNode dst, bool skipTpsSubtrees)
+        {
+            int prefCount = pref.childCount;
+            int liveCount = live.childCount;
+            if (prefCount == 0) return;
+
+            bool[] usedLive = null;
+            for (int i = 0; i < prefCount; i++)
             {
                 Transform pc = pref.GetChild(i);
-                Transform lc = live.GetChild(i);
-                if (pc == null || lc == null) continue;
-                if (lc.name.StartsWith("BPNP_", StringComparison.Ordinal) || lc.name.StartsWith("Waterfall_FX_", StringComparison.Ordinal))
+                if (pc == null) continue;
+                if (pc.name.StartsWith("BPNP_", StringComparison.Ordinal) || pc.name.StartsWith("Waterfall_FX_", StringComparison.Ordinal))
                     continue;
+                if (skipTpsSubtrees && IsTpsManagedTransformName(pc.name))
+                    continue;
+
+                // O(1) fast path: exact name match at same child index; fallback scans live children by exact name
+                // so any mod that re-parents/inserts/removes sibling transforms (e.g. Mk3ShuttleTPS bindMap) never misaligns indices!
+                Transform lc = null;
+                if (i < liveCount && (usedLive == null || !usedLive[i]))
+                {
+                    Transform cand = live.GetChild(i);
+                    if (cand != null && string.Equals(cand.name, pc.name, StringComparison.Ordinal))
+                    {
+                        lc = cand;
+                        if (usedLive != null) usedLive[i] = true;
+                    }
+                }
+
+                if (lc == null && liveCount > 0)
+                {
+                    if (usedLive == null)
+                    {
+                        usedLive = new bool[liveCount];
+                        for (int k = 0; k < i && k < liveCount; k++)
+                        {
+                            Transform prevPc = pref.GetChild(k);
+                            Transform prevLc = live.GetChild(k);
+                            if (prevPc != null && prevLc != null && string.Equals(prevPc.name, prevLc.name, StringComparison.Ordinal))
+                                usedLive[k] = true;
+                        }
+                    }
+                    for (int j = 0; j < liveCount; j++)
+                    {
+                        if (usedLive[j]) continue;
+                        Transform cand = live.GetChild(j);
+                        if (cand != null && string.Equals(cand.name, pc.name, StringComparison.Ordinal))
+                        {
+                            lc = cand;
+                            usedLive[j] = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (lc == null) continue;
 
                 string childIdx = string.IsNullOrEmpty(idxPath) ? i.ToString() : (idxPath + "," + i);
 
@@ -1360,7 +1620,7 @@ namespace BestPartIsNoPart
                 }
 
                 if (pc.childCount > 0 && lc.childCount > 0)
-                    CaptureVisualDiffRecursive(pc, lc, childIdx, dst);
+                    CaptureVisualDiffRecursive(pc, lc, childIdx, dst, skipTpsSubtrees);
             }
         }
 
@@ -1474,6 +1734,488 @@ namespace BestPartIsNoPart
                 }
             }
         }
+
+        #region Mk3ShuttleTPS Visual Overlay Replay (bindMap, TPS_* visibility, smooth OML tucking & mirror reflection)
+
+        private const string TpsModelUrlPrefix = "Mk3ShuttleTPS/";
+        private const string TpsRootName = "Mk3TPS_Root";
+        private const string TpsVisualPrefix = "TPS_";
+        private const string TpsBindPrefix = "TPS_Bind__";
+
+        private static readonly Dictionary<string, Mesh> TpsTuckedMeshCache = new Dictionary<string, Mesh>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, Mesh> TpsMirroredMeshCache = new Dictionary<string, Mesh>(StringComparer.Ordinal);
+
+        private sealed class TpsTuckSpec
+        {
+            public string RawProfile;
+            public int AxisMode; // 0 = +Z, 1 = -X, 2 = +X
+            public HashSet<string> TargetNames;
+            public float[] Heights;
+            public float[] Radii;
+
+            public float GetWindwardCoord(Vector3 vp) => AxisMode == 1 ? -vp.x : (AxisMode == 2 ? vp.x : vp.z);
+
+            public bool IsInHeightRange(float y) =>
+                Heights != null && Heights.Length > 0 && y >= Heights[0] - 0.02f && y <= Heights[Heights.Length - 1] + 0.02f;
+
+            public float SampleRadius(float y)
+            {
+                int n = Heights.Length;
+                if (n == 1 || y <= Heights[0]) return Radii[0];
+                if (y >= Heights[n - 1]) return Radii[n - 1];
+                int lo = 0, hi = n - 1;
+                while (hi - lo > 1)
+                {
+                    int mid = (lo + hi) >> 1;
+                    if (Heights[mid] <= y) lo = mid;
+                    else hi = mid;
+                }
+                float span = Heights[hi] - Heights[lo];
+                float frac = span > 1e-6f ? (y - Heights[lo]) / span : 0f;
+                return Mathf.Lerp(Radii[lo], Radii[hi], frac);
+            }
+        }
+
+        /// <summary>
+        /// Synchronizes Mk3ShuttleTPS visual overlays (bindMap reparenting, TPS_* toggle, windward tucking,
+        /// and mirror reflection) from a live primary part onto identical cloned slots (SymmetryMerge / RcsArray).
+        /// Fast no-op when part does not carry ModuleMk3ShuttleTPS.
+        /// </summary>
+        public static void SyncTpsOverlaysToIdenticalClones(Part sourcePart, Transform[] slotRoots)
+        {
+            if (sourcePart == null || slotRoots == null || slotRoots.Length <= 1) return;
+            if (!SoftInterop.TryGetTpsOverlayInfo(sourcePart, out bool tpsActive, out bool isMk3Tps,
+                    out string bindMap, out string tuckProfile, out bool mirrorFlipped, out Vector3 ventralAxis) || !isMk3Tps)
+                return;
+
+            for (int i = 1; i < slotRoots.Length; i++)
+            {
+                if (slotRoots[i] != null)
+                    ApplyTpsOverlayToSlot(slotRoots[i], tpsActive, bindMap, tuckProfile, mirrorFlipped, ventralAxis);
+            }
+        }
+
+        /// <summary>
+        /// Replays ModuleMk3ShuttleTPS visual state strictly inside a cloned slot subtree:
+        ///   1. Re-parents TPS_Bind__* children onto their matching host transforms inside slotRoot.
+        ///   2. Toggles all TPS_* GameObjects active/inactive to match tpsActive.
+        ///   3. Applies smooth-OML windward protrusion tucking (tpsTuckProfile) when tpsActive == true.
+        ///   4. Applies positive-winding Householder mesh reflection when tpsActive &amp;&amp; mirrorFlipped.
+        /// Zero hard dependency on Mk3ShuttleTPS.dll and zero mutation outside slotRoot.
+        /// </summary>
+        public static void ApplyTpsOverlayToSlot(
+            Transform slotRoot,
+            bool tpsActive,
+            string bindMap,
+            string tuckProfile,
+            bool mirrorFlipped,
+            Vector3 ventralAxis)
+        {
+            if (slotRoot == null) return;
+
+            var tpsRoots = new List<Transform>(2);
+            CollectTpsModelRoots(slotRoot, tpsRoots);
+
+            // 1. Re-parent TPS_Bind__* children onto their local host transforms inside slotRoot (idempotent)
+            var bindTransforms = new List<Transform>(8);
+            CollectTransformsByPrefix(slotRoot, TpsBindPrefix, bindTransforms);
+            if (bindTransforms.Count > 0)
+            {
+                var explicitMap = ParseTpsBindMap(bindMap);
+                for (int i = 0; i < bindTransforms.Count; i++)
+                {
+                    Transform bindChild = bindTransforms[i];
+                    if (bindChild == null) continue;
+                    string childName = bindChild.name;
+                    if (!explicitMap.TryGetValue(childName, out string targetHint) || string.IsNullOrEmpty(targetHint))
+                        targetHint = childName.Substring(TpsBindPrefix.Length);
+
+                    Transform target = FindTpsHostTargetTransform(slotRoot, tpsRoots, targetHint);
+                    if (target != null)
+                    {
+                        if (bindChild.parent != target)
+                            bindChild.SetParent(target, false);
+                        bindChild.localPosition = Vector3.zero;
+                        bindChild.localRotation = Quaternion.identity;
+                        bindChild.localScale = Vector3.one;
+                    }
+                }
+            }
+
+            // 2. Toggle all TPS_* visual GameObjects strictly within slotRoot
+            var tpsVisuals = new List<GameObject>(8);
+            CollectAllTpsVisualObjects(slotRoot, tpsVisuals);
+            for (int i = 0; i < tpsRoots.Count; i++)
+            {
+                if (tpsRoots[i] != null && tpsRoots[i].GetComponent<Renderer>() != null && !tpsVisuals.Contains(tpsRoots[i].gameObject))
+                    tpsVisuals.Add(tpsRoots[i].gameObject);
+            }
+            for (int i = 0; i < tpsVisuals.Count; i++)
+            {
+                GameObject go = tpsVisuals[i];
+                if (go != null && go.activeSelf != tpsActive)
+                    go.SetActive(tpsActive);
+            }
+
+            if (!tpsActive) return;
+
+            // 3. Apply windward host-protrusion tucking (smooth OML under tiles)
+            if (!string.IsNullOrEmpty(tuckProfile))
+            {
+                TpsTuckSpec spec = ParseTpsTuckProfile(tuckProfile);
+                if (spec != null)
+                    ApplyTpsHostTuckToSlot(slotRoot, tpsRoots, spec);
+            }
+
+            // 4. Apply positive-winding Householder mirror reflection if captured in mirrored state
+            if (mirrorFlipped && tpsVisuals.Count > 0)
+                ApplyTpsMirrorToSlot(slotRoot, tpsVisuals, ventralAxis);
+        }
+
+        private static void CollectTpsModelRoots(Transform root, List<Transform> results)
+        {
+            var stack = new Stack<Transform>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                Transform cur = stack.Pop();
+                if (cur != root &&
+                    (cur.name.StartsWith(TpsModelUrlPrefix, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(cur.name, TpsRootName, StringComparison.Ordinal)))
+                {
+                    results.Add(cur);
+                    continue;
+                }
+                for (int i = 0; i < cur.childCount; i++)
+                    stack.Push(cur.GetChild(i));
+            }
+        }
+
+        private static void CollectTransformsByPrefix(Transform root, string prefix, List<Transform> results)
+        {
+            var stack = new Stack<Transform>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                Transform cur = stack.Pop();
+                if (cur != root && cur.name.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    results.Add(cur);
+                    continue;
+                }
+                for (int i = 0; i < cur.childCount; i++)
+                    stack.Push(cur.GetChild(i));
+            }
+        }
+
+        private static void CollectAllTpsVisualObjects(Transform root, List<GameObject> results)
+        {
+            var stack = new Stack<Transform>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                Transform cur = stack.Pop();
+                if (cur != root && cur.name.StartsWith(TpsVisualPrefix, StringComparison.Ordinal))
+                {
+                    if (!results.Contains(cur.gameObject)) results.Add(cur.gameObject);
+                    continue;
+                }
+                for (int i = 0; i < cur.childCount; i++)
+                    stack.Push(cur.GetChild(i));
+            }
+        }
+
+        private static bool IsTpsExcluded(Transform t, List<Transform> tpsRoots)
+        {
+            if (t == null || t.name.StartsWith(TpsVisualPrefix, StringComparison.Ordinal)) return true;
+            for (int i = 0; i < tpsRoots.Count; i++)
+                if (t == tpsRoots[i]) return true;
+            return false;
+        }
+
+        private static Dictionary<string, string> ParseTpsBindMap(string raw)
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (string.IsNullOrEmpty(raw)) return map;
+            string[] entries = raw.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < entries.Length; i++)
+            {
+                int eq = entries[i].IndexOf('=');
+                if (eq <= 0 || eq >= entries[i].Length - 1) continue;
+                string k = entries[i].Substring(0, eq).Trim();
+                string v = entries[i].Substring(eq + 1).Trim();
+                if (k.Length > 0 && v.Length > 0) map[k] = v;
+            }
+            return map;
+        }
+
+        private static Transform FindTpsHostTargetTransform(Transform slotRoot, List<Transform> tpsRoots, string targetHint)
+        {
+            if (slotRoot == null || string.IsNullOrEmpty(targetHint)) return null;
+            if (targetHint.IndexOf('/') >= 0)
+            {
+                string normSuffix = targetHint.Trim('/');
+                var stack = new Stack<KeyValuePair<Transform, string>>();
+                stack.Push(new KeyValuePair<Transform, string>(slotRoot, string.Empty));
+                while (stack.Count > 0)
+                {
+                    var item = stack.Pop();
+                    Transform cur = item.Key;
+                    string curPath = item.Value;
+                    if (IsTpsExcluded(cur, tpsRoots)) continue;
+                    if (curPath.Length > 0 &&
+                        (string.Equals(curPath, normSuffix, StringComparison.Ordinal) ||
+                         curPath.EndsWith("/" + normSuffix, StringComparison.Ordinal)))
+                        return cur;
+                    for (int i = 0; i < cur.childCount; i++)
+                    {
+                        Transform ch = cur.GetChild(i);
+                        string next = curPath.Length == 0 ? ch.name : (curPath + "/" + ch.name);
+                        stack.Push(new KeyValuePair<Transform, string>(ch, next));
+                    }
+                }
+                int slash = targetHint.LastIndexOf('/');
+                targetHint = targetHint.Substring(slash + 1);
+                if (string.IsNullOrEmpty(targetHint)) return null;
+            }
+
+            var leafStack = new Stack<Transform>();
+            leafStack.Push(slotRoot);
+            while (leafStack.Count > 0)
+            {
+                Transform cur = leafStack.Pop();
+                if (IsTpsExcluded(cur, tpsRoots)) continue;
+                if (cur != slotRoot && string.Equals(cur.name, targetHint, StringComparison.Ordinal))
+                    return cur;
+                for (int i = 0; i < cur.childCount; i++)
+                    leafStack.Push(cur.GetChild(i));
+            }
+            return null;
+        }
+
+        private static TpsTuckSpec ParseTpsTuckProfile(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return null;
+            string[] segs = raw.Split('|');
+            if (segs.Length != 3) return null;
+
+            string axisTok = segs[0].Trim();
+            int axisMode = 0;
+            if (string.Equals(axisTok, "-X", StringComparison.OrdinalIgnoreCase)) axisMode = 1;
+            else if (string.Equals(axisTok, "+X", StringComparison.OrdinalIgnoreCase)) axisMode = 2;
+
+            var targets = new HashSet<string>(StringComparer.Ordinal);
+            string[] tks = segs[1].Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < tks.Length; i++)
+            {
+                string tn = tks[i].Trim();
+                if (tn.Length > 0) targets.Add(tn);
+            }
+
+            var pairs = new List<KeyValuePair<float, float>>(8);
+            string[] knots = segs[2].Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < knots.Length; i++)
+            {
+                int colon = knots[i].IndexOf(':');
+                if (colon <= 0 || colon >= knots[i].Length - 1) continue;
+                if (float.TryParse(knots[i].Substring(0, colon).Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float yVal) &&
+                    float.TryParse(knots[i].Substring(colon + 1).Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float rVal))
+                {
+                    pairs.Add(new KeyValuePair<float, float>(yVal, Mathf.Max(0f, rVal)));
+                }
+            }
+            if (targets.Count == 0 || pairs.Count == 0) return null;
+
+            pairs.Sort((a, b) => a.Key.CompareTo(b.Key));
+            var heights = new float[pairs.Count];
+            var radii = new float[pairs.Count];
+            for (int i = 0; i < pairs.Count; i++)
+            {
+                heights[i] = pairs[i].Key;
+                radii[i] = pairs[i].Value;
+            }
+            return new TpsTuckSpec { RawProfile = raw, AxisMode = axisMode, TargetNames = targets, Heights = heights, Radii = radii };
+        }
+
+        private static void ApplyTpsHostTuckToSlot(Transform slotRoot, List<Transform> tpsRoots, TpsTuckSpec spec)
+        {
+            Matrix4x4 worldToSlot = slotRoot.worldToLocalMatrix;
+            var stack = new Stack<Transform>();
+            stack.Push(slotRoot);
+            while (stack.Count > 0)
+            {
+                Transform cur = stack.Pop();
+                if (IsTpsExcluded(cur, tpsRoots)) continue;
+                if (cur != slotRoot && spec.TargetNames.Contains(cur.name))
+                {
+                    MeshFilter mf = cur.GetComponent<MeshFilter>();
+                    if (mf != null && mf.sharedMesh != null && mf.sharedMesh.isReadable)
+                    {
+                        if (mf.sharedMesh.name != null && mf.sharedMesh.name.EndsWith("_BPNP_SmoothTps", StringComparison.Ordinal))
+                            continue;
+                        Matrix4x4 meshToSlot = worldToSlot * mf.transform.localToWorldMatrix;
+                        Mesh tucked = GetOrCreateTpsTuckedMesh(mf.sharedMesh, meshToSlot, meshToSlot.inverse, spec);
+                        if (tucked != null && mf.sharedMesh != tucked)
+                            mf.sharedMesh = tucked;
+                    }
+                }
+                for (int i = 0; i < cur.childCount; i++)
+                    stack.Push(cur.GetChild(i));
+            }
+        }
+
+        private static Mesh GetOrCreateTpsTuckedMesh(Mesh source, Matrix4x4 meshToPart, Matrix4x4 partToMesh, TpsTuckSpec spec)
+        {
+            string key = BuildTpsMeshCacheKey(source, meshToPart) + "|" + spec.RawProfile;
+            if (TpsTuckedMeshCache.TryGetValue(key, out Mesh cached) && cached != null) return cached;
+
+            Vector3[] srcVerts = source.vertices;
+            int vCount = srcVerts.Length;
+            var dstVerts = new Vector3[vCount];
+            bool anyMoved = false;
+
+            for (int i = 0; i < vCount; i++)
+            {
+                Vector3 vp = meshToPart.MultiplyPoint3x4(srcVerts[i]);
+                if (spec.IsInHeightRange(vp.y))
+                {
+                    float w = spec.GetWindwardCoord(vp);
+                    if (w > -0.025f)
+                    {
+                        float r = Mathf.Sqrt(vp.x * vp.x + vp.z * vp.z);
+                        float rLimit = spec.SampleRadius(vp.y);
+                        if (r > rLimit && r > 1e-4f)
+                        {
+                            float t = Mathf.Clamp01((w + 0.025f) / 0.026f);
+                            float alpha = t * t * (3f - 2f * t);
+                            float scale = Mathf.Lerp(r, rLimit, alpha) / r;
+                            vp.x *= scale;
+                            vp.z *= scale;
+                            dstVerts[i] = partToMesh.MultiplyPoint3x4(vp);
+                            anyMoved = true;
+                            continue;
+                        }
+                    }
+                }
+                dstVerts[i] = srcVerts[i];
+            }
+
+            if (!anyMoved)
+            {
+                TpsTuckedMeshCache[key] = source;
+                return source;
+            }
+
+            var dst = new Mesh { name = source.name + "_BPNP_SmoothTps" };
+            dst.vertices = dstVerts;
+            if (source.normals != null && source.normals.Length == vCount) dst.normals = source.normals;
+            if (source.tangents != null && source.tangents.Length == vCount) dst.tangents = source.tangents;
+            dst.uv = source.uv;
+            if (source.uv2 != null && source.uv2.Length == vCount) dst.uv2 = source.uv2;
+            if (source.colors32 != null && source.colors32.Length == vCount) dst.colors32 = source.colors32;
+
+            int subCount = source.subMeshCount;
+            dst.subMeshCount = subCount;
+            for (int s = 0; s < subCount; s++)
+                dst.SetTriangles(source.GetTriangles(s), s);
+            dst.RecalculateBounds();
+            TpsTuckedMeshCache[key] = dst;
+            return dst;
+        }
+
+        private static void ApplyTpsMirrorToSlot(Transform slotRoot, List<GameObject> tpsVisuals, Vector3 ventralAxis)
+        {
+            Vector3 n = ventralAxis.sqrMagnitude > 1e-6f ? ventralAxis.normalized : Vector3.forward;
+            Matrix4x4 sSlot = Matrix4x4.identity;
+            sSlot.m00 = 1f - 2f * n.x * n.x; sSlot.m01 = -2f * n.x * n.y; sSlot.m02 = -2f * n.x * n.z;
+            sSlot.m10 = -2f * n.y * n.x;     sSlot.m11 = 1f - 2f * n.y * n.y; sSlot.m12 = -2f * n.y * n.z;
+            sSlot.m20 = -2f * n.z * n.x;     sSlot.m21 = -2f * n.z * n.y; sSlot.m22 = 1f - 2f * n.z * n.z;
+
+            Matrix4x4 slotToWorld = slotRoot.localToWorldMatrix;
+            for (int i = 0; i < tpsVisuals.Count; i++)
+            {
+                GameObject go = tpsVisuals[i];
+                if (go == null) continue;
+                MeshFilter[] filters = go.GetComponentsInChildren<MeshFilter>(true);
+                for (int j = 0; j < filters.Length; j++)
+                {
+                    MeshFilter mf = filters[j];
+                    if (mf == null || mf.sharedMesh == null || !mf.sharedMesh.isReadable) continue;
+                    if (mf.sharedMesh.name != null && mf.sharedMesh.name.EndsWith("_BPNP_MirroredTps", StringComparison.Ordinal))
+                        continue;
+                    Matrix4x4 slotToMesh = mf.transform.worldToLocalMatrix * slotToWorld;
+                    Matrix4x4 localReflect = slotToMesh * sSlot * slotToMesh.inverse;
+                    Mesh mirrored = GetOrCreateTpsMirroredMesh(mf.sharedMesh, localReflect);
+                    if (mirrored != null && mf.sharedMesh != mirrored)
+                        mf.sharedMesh = mirrored;
+                }
+            }
+        }
+
+        private static Mesh GetOrCreateTpsMirroredMesh(Mesh source, Matrix4x4 reflect)
+        {
+            string key = BuildTpsMeshCacheKey(source, reflect);
+            if (TpsMirroredMeshCache.TryGetValue(key, out Mesh cached) && cached != null) return cached;
+
+            Vector3[] srcVerts = source.vertices;
+            int vCount = srcVerts.Length;
+            var dstVerts = new Vector3[vCount];
+            for (int i = 0; i < vCount; i++)
+                dstVerts[i] = reflect.MultiplyPoint3x4(srcVerts[i]);
+
+            var dst = new Mesh { name = source.name + "_BPNP_MirroredTps" };
+            dst.vertices = dstVerts;
+
+            Vector3[] srcNorms = source.normals;
+            if (srcNorms != null && srcNorms.Length == vCount)
+            {
+                var dstNorms = new Vector3[vCount];
+                for (int i = 0; i < vCount; i++) dstNorms[i] = reflect.MultiplyVector(srcNorms[i]).normalized;
+                dst.normals = dstNorms;
+            }
+            Vector4[] srcTans = source.tangents;
+            if (srcTans != null && srcTans.Length == vCount)
+            {
+                var dstTans = new Vector4[vCount];
+                for (int i = 0; i < vCount; i++)
+                {
+                    Vector4 t = srcTans[i];
+                    Vector3 rt = reflect.MultiplyVector(new Vector3(t.x, t.y, t.z)).normalized;
+                    dstTans[i] = new Vector4(rt.x, rt.y, rt.z, -t.w);
+                }
+                dst.tangents = dstTans;
+            }
+            dst.uv = source.uv;
+            if (source.uv2 != null && source.uv2.Length == vCount) dst.uv2 = source.uv2;
+            if (source.colors32 != null && source.colors32.Length == vCount) dst.colors32 = source.colors32;
+
+            int subCount = source.subMeshCount;
+            dst.subMeshCount = subCount;
+            for (int s = 0; s < subCount; s++)
+            {
+                int[] tris = source.GetTriangles(s);
+                for (int t = 0; t + 2 < tris.Length; t += 3)
+                {
+                    int tmp = tris[t + 1];
+                    tris[t + 1] = tris[t + 2];
+                    tris[t + 2] = tmp;
+                }
+                dst.SetTriangles(tris, s);
+            }
+            dst.RecalculateBounds();
+            TpsMirroredMeshCache[key] = dst;
+            return dst;
+        }
+
+        private static string BuildTpsMeshCacheKey(Mesh source, Matrix4x4 m)
+        {
+            return source.GetInstanceID().ToString() + ":" +
+                   Mathf.RoundToInt(m.m00 * 1000f) + "," + Mathf.RoundToInt(m.m01 * 1000f) + "," + Mathf.RoundToInt(m.m02 * 1000f) + "," + Mathf.RoundToInt(m.m03 * 1000f) + ";" +
+                   Mathf.RoundToInt(m.m10 * 1000f) + "," + Mathf.RoundToInt(m.m11 * 1000f) + "," + Mathf.RoundToInt(m.m12 * 1000f) + "," + Mathf.RoundToInt(m.m13 * 1000f) + ";" +
+                   Mathf.RoundToInt(m.m20 * 1000f) + "," + Mathf.RoundToInt(m.m21 * 1000f) + "," + Mathf.RoundToInt(m.m22 * 1000f) + "," + Mathf.RoundToInt(m.m23 * 1000f);
+        }
+
+        #endregion
 
         #endregion
 
@@ -2314,11 +3056,6 @@ namespace BestPartIsNoPart
                     ab.Ant.antennaPower = ab.BasePower;
             }
 
-            for (int i = 0; i < _antennas.Length; i++)
-            {
-                if (_antennas[i].Ant != null)
-                    _antennas[i].BasePower = _antennas[i].Ant.antennaPower;
-            }
             for (int i = 0; i < _lights.Length; i++)
             {
                 LightRateBase lb = _lights[i];

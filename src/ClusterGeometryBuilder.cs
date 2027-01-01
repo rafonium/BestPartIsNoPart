@@ -463,16 +463,59 @@ namespace BestPartIsNoPart
 
         public static void SyncSubtreeVisualState(Transform src, Transform dst)
         {
-            int count = Mathf.Min(src.childCount, dst.childCount);
-            for (int i = 0; i < count; i++)
+            int srcCount = src.childCount;
+            int dstCount = dst.childCount;
+            if (srcCount == 0 || dstCount == 0) return;
+
+            bool[] usedDst = null;
+            for (int i = 0; i < srcCount; i++)
             {
                 Transform sc = src.GetChild(i);
-                Transform dc = dst.GetChild(i);
-                if (sc == null || dc == null) continue;
+                if (sc == null) continue;
 
-                // Skip runtime Waterfall FX objects if present on src
-                if (sc.name.StartsWith("Waterfall_FX_", StringComparison.Ordinal)) continue;
-                if (sc.name != dc.name) continue;
+                // Skip runtime Waterfall FX or BPNP_ objects if present on src
+                if (sc.name.StartsWith("Waterfall_FX_", StringComparison.Ordinal) ||
+                    sc.name.StartsWith("BPNP_", StringComparison.Ordinal))
+                    continue;
+
+                Transform dc = null;
+                if (i < dstCount && (usedDst == null || !usedDst[i]))
+                {
+                    Transform cand = dst.GetChild(i);
+                    if (cand != null && string.Equals(cand.name, sc.name, StringComparison.Ordinal))
+                    {
+                        dc = cand;
+                        if (usedDst != null) usedDst[i] = true;
+                    }
+                }
+
+                if (dc == null)
+                {
+                    if (usedDst == null)
+                    {
+                        usedDst = new bool[dstCount];
+                        for (int k = 0; k < i && k < dstCount; k++)
+                        {
+                            Transform prevSc = src.GetChild(k);
+                            Transform prevDc = dst.GetChild(k);
+                            if (prevSc != null && prevDc != null && string.Equals(prevSc.name, prevDc.name, StringComparison.Ordinal))
+                                usedDst[k] = true;
+                        }
+                    }
+                    for (int j = 0; j < dstCount; j++)
+                    {
+                        if (usedDst[j]) continue;
+                        Transform cand = dst.GetChild(j);
+                        if (cand != null && string.Equals(cand.name, sc.name, StringComparison.Ordinal))
+                        {
+                            dc = cand;
+                            usedDst[j] = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (dc == null) continue;
 
                 if (dc.gameObject.activeSelf != sc.gameObject.activeSelf)
                     dc.gameObject.SetActive(sc.gameObject.activeSelf);

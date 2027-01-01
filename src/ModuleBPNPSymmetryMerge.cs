@@ -189,6 +189,7 @@ namespace BestPartIsNoPart
             if (IsMerged && _slotRoots != null && _slotRoots.Length > 1)
             {
                 ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
+                BPNPTransformUtils.SyncTpsOverlaysToIdenticalClones(part, _slotRoots);
                 PositionMergedSlotsAndCoM();
 
                 if (_hasRcs)
@@ -363,6 +364,7 @@ namespace BestPartIsNoPart
                 bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
                 if (wasBaked) ClearBakedMeshes();
                 ClusterGeometryBuilder.SyncAllClonesFromSlotZero(_slotRoots);
+                BPNPTransformUtils.SyncTpsOverlaysToIdenticalClones(part, _slotRoots);
                 PositionMergedSlotsAndCoM();
                 if (_hasRcs) BPNPTransformUtils.RefreshRcsModules(part, HighLogic.LoadedSceneIsFlight);
                 if (_hasLights) BPNPTransformUtils.RefreshLightModules(part, _slotRoots, Mathf.RoundToInt(maxActiveLights));
@@ -893,6 +895,7 @@ namespace BestPartIsNoPart
             else
             {
                 _slotRoots = BPNPTransformUtils.RebuildIdenticalSlots(part, modelRoot, SlotPrefix, n);
+                BPNPTransformUtils.SyncTpsOverlaysToIdenticalClones(part, _slotRoots);
                 PositionMergedSlotsAndCoM();
                 BPNPTransformUtils.ApplyUniformColliderLod(_slotRoots, optimizeColliders, 7);
 
