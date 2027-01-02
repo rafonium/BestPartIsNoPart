@@ -28,12 +28,14 @@ namespace BestPartIsNoPart
                 SoftInterop.EnsureInitialized();
                 var harmony = new Harmony(HarmonyId);
 
-                // 1. Stock ModulePartVariants.RefreshVariant -> sync mesh visibility & materials to clones
+                // 1. Stock ModulePartVariants.RefreshVariant -> isolate welded slots & sync mesh visibility/materials to clones
                 if (SoftInterop.PartVariantsRefresh != null)
                 {
                     harmony.Patch(
                         SoftInterop.PartVariantsRefresh,
-                        postfix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(PartVariants_RefreshVariant_Postfix)));
+                        prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(PartVariants_RefreshVariant_Prefix)),
+                        postfix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(PartVariants_RefreshVariant_Postfix)),
+                        finalizer: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(WeldSlotIsolation_Finalizer)));
                 }
 
                 // 2. Stock ModuleEngines.Activate -> guard against activating when all cluster rings are OFF
@@ -106,21 +108,40 @@ namespace BestPartIsNoPart
                         postfix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(TweakScale_CallHandlers_Postfix)));
                 }
 
-                // 4. B9PartSwitch.UpdateSubtype & UpdateOnStart -> sync clones + re-capture stats cleanly
+                // 4. B9PartSwitch.InitializeSubtypes / ReinitializeModel / UpdateSubtype / UpdateOnStart
+                //    -> isolate foreign BPNP_WELD_* slots from Anchor B9 scanning/mutation + sync clones & re-capture stats cleanly
+                if (SoftInterop.B9InitializeSubtypes != null)
+                {
+                    harmony.Patch(
+                        SoftInterop.B9InitializeSubtypes,
+                        prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(WeldSlotIsolation_Prefix)),
+                        finalizer: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(WeldSlotIsolation_Finalizer)));
+                }
+
+                if (SoftInterop.B9ReinitializeModel != null)
+                {
+                    harmony.Patch(
+                        SoftInterop.B9ReinitializeModel,
+                        prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(WeldSlotIsolation_Prefix)),
+                        finalizer: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(WeldSlotIsolation_Finalizer)));
+                }
+
                 if (SoftInterop.B9UpdateSubtype != null)
                 {
                     harmony.Patch(
                         SoftInterop.B9UpdateSubtype,
-                        prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(ExternalScaler_Prefix)),
-                        postfix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(B9PartSwitch_Update_Postfix)));
+                        prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(B9PartSwitch_Update_Prefix)),
+                        postfix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(B9PartSwitch_Update_Postfix)),
+                        finalizer: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(WeldSlotIsolation_Finalizer)));
                 }
 
                 if (SoftInterop.B9UpdateOnStart != null)
                 {
                     harmony.Patch(
                         SoftInterop.B9UpdateOnStart,
-                        prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(ExternalScaler_Prefix)),
-                        postfix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(B9PartSwitch_Update_Postfix)));
+                        prefix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(B9PartSwitch_Update_Prefix)),
+                        postfix: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(B9PartSwitch_Update_Postfix)),
+                        finalizer: new HarmonyMethod(typeof(BPNPHarmonyBootstrap), nameof(WeldSlotIsolation_Finalizer)));
                 }
 
                 // 5. Waterfall.ModuleWaterfallFX.Initialize -> bind per-slot plume roots & optimize lights (runs AFTER TweakScale_Waterfall)
@@ -258,8 +279,80 @@ namespace BestPartIsNoPart
             }
         }
 
-        private static void B9PartSwitch_Update_Postfix(PartModule __instance)
+        private static ModuleBPNPWeld BeginWeldSlotIsolation(Part part)
         {
+            if (part == null || part.Modules == null) return null;
+            var mods = part.Modules;
+            for (int i = 0; i < mods.Count; i++)
+            {
+                if (mods[i] is ModuleBPNPWeld weld && weld.IsWelded)
+                {
+                    weld.BeginIsolateWeldedSlotsFromAnchorModel();
+                    return weld;
+                }
+            }
+            return null;
+        }
+
+        private static void WeldSlotIsolation_Prefix(PartModule __instance, out ModuleBPNPWeld __state)
+        {
+            __state = null;
+            if (__instance == null || __instance.part == null || !IsActiveGameplayScene()) return;
+            try
+            {
+                __state = BeginWeldSlotIsolation(__instance.part);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[BestPartIsNoPart] WeldSlotIsolation_Prefix error: " + ex.Message);
+            }
+        }
+
+        private static Exception WeldSlotIsolation_Finalizer(ModuleBPNPWeld __state, Exception __exception)
+        {
+            if (__state != null)
+            {
+                try { __state.EndIsolateWeldedSlotsFromAnchorModel(); }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[BestPartIsNoPart] WeldSlotIsolation_Finalizer error: " + ex.Message);
+                }
+            }
+            return __exception;
+        }
+
+        private static void B9PartSwitch_Update_Prefix(PartModule __instance, out ModuleBPNPWeld __state)
+        {
+            __state = null;
+            if (__instance == null || __instance.part == null || !IsActiveGameplayScene()) return;
+            try
+            {
+                __state = BeginWeldSlotIsolation(__instance.part);
+                var mods = __instance.part.Modules;
+                for (int i = 0; i < mods.Count; i++)
+                {
+                    if (mods[i] is IBPNPInteropTarget target)
+                        target.OnBeforeExternalModuleChange();
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[BestPartIsNoPart] B9PartSwitch_Update_Prefix error: " + ex.Message);
+            }
+        }
+
+        private static void B9PartSwitch_Update_Postfix(PartModule __instance, ref ModuleBPNPWeld __state)
+        {
+            if (__state != null)
+            {
+                ModuleBPNPWeld isolated = __state;
+                __state = null;
+                try { isolated.EndIsolateWeldedSlotsFromAnchorModel(); }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[BestPartIsNoPart] B9PartSwitch_Update_Postfix restore error: " + ex.Message);
+                }
+            }
             if (__instance == null || __instance.part == null || !IsActiveGameplayScene()) return;
             try
             {
@@ -276,8 +369,32 @@ namespace BestPartIsNoPart
             }
         }
 
-        private static void PartVariants_RefreshVariant_Postfix(ModulePartVariants __instance)
+        private static void PartVariants_RefreshVariant_Prefix(ModulePartVariants __instance, out ModuleBPNPWeld __state)
         {
+            __state = null;
+            if (__instance == null || __instance.part == null || !IsActiveGameplayScene()) return;
+            try
+            {
+                __state = BeginWeldSlotIsolation(__instance.part);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[BestPartIsNoPart] PartVariants_RefreshVariant_Prefix error: " + ex.Message);
+            }
+        }
+
+        private static void PartVariants_RefreshVariant_Postfix(ModulePartVariants __instance, ref ModuleBPNPWeld __state)
+        {
+            if (__state != null)
+            {
+                ModuleBPNPWeld isolated = __state;
+                __state = null;
+                try { isolated.EndIsolateWeldedSlotsFromAnchorModel(); }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[BestPartIsNoPart] PartVariants_RefreshVariant_Postfix restore error: " + ex.Message);
+                }
+            }
             if (__instance == null || __instance.part == null || !IsActiveGameplayScene()) return;
             try
             {

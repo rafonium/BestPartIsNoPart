@@ -230,6 +230,9 @@ namespace BestPartIsNoPart
         private float _baseSystemHeatVolume;
         private bool _baseShVolCaptured;
         private bool _started;
+        private bool _slotsPrunedInFlight;
+        private int _slotDetachDepth;
+        private Transform _slotDetachModelRoot;
         private BPNPStaticMeshBaker.BakeHandle _bakeHandle;
         private int _ecResId = -1;
         private Vector3 _rwInputVec;
@@ -995,6 +998,7 @@ namespace BestPartIsNoPart
             bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
             if (wasBaked) ClearBakedMeshes();
             if (_started) ReapplyAllWeldedVisualDiffs();
+            part.CoMOffset = weldedCoMOffset;
             ApplyWeldedVariantLock(true);
             if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && weldedPartCount >= 3)
             {
@@ -1009,10 +1013,56 @@ namespace BestPartIsNoPart
             bool wasBaked = _bakeHandle != null && _bakeHandle.IsBaked;
             if (wasBaked) ClearBakedMeshes();
             ReapplyAllWeldedVisualDiffs();
+            part.CoMOffset = weldedCoMOffset;
             if (wasBaked && HighLogic.LoadedSceneIsFlight && bakeStaticMeshes && weldedPartCount >= 3)
             {
                 TryBakeStaticMeshesInFlight();
                 BPNPTransformUtils.RefreshPartHighlighters(part);
+            }
+        }
+
+        /// <summary>
+        /// Temporarily parks foreign BPNP_WELD_* slots directly on part.transform (outside part/model)
+        /// while Anchor's ModuleB9PartSwitch or ModulePartVariants inspects or updates modelRoot,
+        /// preventing shared transform names (e.g. Strip_Hull/Strip_TPS) or shared textures on the Anchor
+        /// from ever mutating locked absorbed parts. Re-entrant and zero-allocation.
+        /// </summary>
+        internal void BeginIsolateWeldedSlotsFromAnchorModel()
+        {
+            if (!IsWelded || _slotRoots.Count == 0 || part == null) return;
+            if (_slotDetachDepth == 0)
+            {
+                Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
+                _slotDetachModelRoot = modelRoot;
+                if (modelRoot != null)
+                {
+                    Transform partTf = part.transform;
+                    for (int i = 0; i < _slotRoots.Count; i++)
+                    {
+                        Transform tf = _slotRoots[i];
+                        if (tf != null && tf.parent == modelRoot)
+                            tf.SetParent(partTf, worldPositionStays: false);
+                    }
+                }
+            }
+            _slotDetachDepth++;
+        }
+
+        internal void EndIsolateWeldedSlotsFromAnchorModel()
+        {
+            if (_slotDetachDepth <= 0) return;
+            _slotDetachDepth--;
+            if (_slotDetachDepth > 0) return;
+
+            Transform modelRoot = _slotDetachModelRoot ?? (part != null ? ClusterGeometryBuilder.FindModelRoot(part) : null);
+            _slotDetachModelRoot = null;
+            if (modelRoot == null) return;
+
+            for (int i = 0; i < _slotRoots.Count; i++)
+            {
+                Transform tf = _slotRoots[i];
+                if (tf != null && tf.parent != modelRoot)
+                    tf.SetParent(modelRoot, worldPositionStays: false);
             }
         }
 
@@ -1055,7 +1105,9 @@ namespace BestPartIsNoPart
                 Transform tf = _slotRoots[i];
                 WeldedPartRecord rec = _weldedParts[i];
                 if (tf == null) continue;
-                if (rec.VisualDiff != null)
+                // Never replay prefab-index VisualDiffs after Flight pruning destroyed inactive subtrees
+                // (child indices shift once inactive siblings are pruned, which would disable active meshes!).
+                if (!_slotsPrunedInFlight && rec.VisualDiff != null)
                 {
                     AvailablePart ap = PartLoader.getPartInfoByName(rec.PartName);
                     BPNPTransformUtils.ApplyVisualDiff(part, ap, tf, rec.VisualDiff);
@@ -2098,7 +2150,10 @@ namespace BestPartIsNoPart
                 // Flight-only scene-graph trimmer: destroy unused inactive variant GameObject subtrees
                 // (e.g. InternalRCS's 5 inactive angle sub-hierarchies) strictly inside locked absorbed slots!
                 if (HighLogic.LoadedSceneIsFlight)
-                    BPNPTransformUtils.PruneInactiveVariantSubtreesInFlight(slotTf);
+                {
+                    if (BPNPTransformUtils.PruneInactiveVariantSubtreesInFlight(slotTf) > 0)
+                        _slotsPrunedInFlight = true;
+                }
 
                 _slotRoots.Add(slotTf);
             }
@@ -2134,16 +2189,30 @@ namespace BestPartIsNoPart
         private void ClearWeldedGeometry()
         {
             _slotRoots.Clear();
+            _slotsPrunedInFlight = false;
+            _slotDetachDepth = 0;
+            _slotDetachModelRoot = null;
             DisposeOwnedDepthMaskMaterials();
             Transform modelRoot = ClusterGeometryBuilder.FindModelRoot(part);
-            if (modelRoot == null) return;
 
             var toDestroy = new List<GameObject>();
-            for (int i = 0; i < modelRoot.childCount; i++)
+            if (modelRoot != null)
             {
-                Transform c = modelRoot.GetChild(i);
-                if (c != null && c.name.StartsWith(SlotPrefix, StringComparison.Ordinal))
-                    toDestroy.Add(c.gameObject);
+                for (int i = 0; i < modelRoot.childCount; i++)
+                {
+                    Transform c = modelRoot.GetChild(i);
+                    if (c != null && c.name.StartsWith(SlotPrefix, StringComparison.Ordinal))
+                        toDestroy.Add(c.gameObject);
+                }
+            }
+            if (part != null && part.transform != null)
+            {
+                for (int i = 0; i < part.transform.childCount; i++)
+                {
+                    Transform c = part.transform.GetChild(i);
+                    if (c != null && c.name.StartsWith(SlotPrefix, StringComparison.Ordinal))
+                        toDestroy.Add(c.gameObject);
+                }
             }
             for (int i = 0; i < toDestroy.Count; i++)
                 UnityEngine.Object.DestroyImmediate(toDestroy[i]);

@@ -19,7 +19,7 @@ namespace BestPartIsNoPart.UI
     internal sealed class BPNPPanelGraphic : MaskableGraphic
     {
         public Color FillColor = BPNPVectorResources.PanelBg;
-        public Color BorderColor = BPNPVectorResources.Line;
+        public Color BorderColor = Color.clear;
         public Color TopHighlightColor = Color.clear;
         public float BorderThickness = 1f;
         public bool BorderTop = true;
@@ -203,12 +203,8 @@ namespace BestPartIsNoPart.UI
 
             float aa = BPNPVectorAA.GetAaWidth(this);
 
-            // Recessed matte well + uniform 1 px border
+            // Recessed matte well (borderless)
             BPNPVectorAA.AddQuad(vh, r.xMin, r.yMin, r.xMax, r.yMax, BPNPVectorResources.WellBg);
-            BPNPVectorAA.AddQuad(vh, r.xMin, r.yMax - 1f, r.xMax, r.yMax, BPNPVectorResources.Line);
-            BPNPVectorAA.AddQuad(vh, r.xMin, r.yMin, r.xMax, r.yMin + 1f, BPNPVectorResources.Line);
-            BPNPVectorAA.AddQuad(vh, r.xMin, r.yMin, r.xMin + 1f, r.yMax, BPNPVectorResources.Line);
-            BPNPVectorAA.AddQuad(vh, r.xMax - 1f, r.yMin, r.xMax, r.yMax, BPNPVectorResources.Line);
 
             Vector2 c = r.center;
             float pxPerMeter = (Mathf.Min(r.width, r.height) * 0.45f) / Mathf.Max(0.1f, _viewRadiusMeters);

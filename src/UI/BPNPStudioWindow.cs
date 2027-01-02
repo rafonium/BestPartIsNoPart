@@ -263,7 +263,7 @@ namespace BestPartIsNoPart.UI
             BPNPVectorResources.SetTopLeft(_rootRt, 290f, 88f, WindowWidth, WindowHeight);
 
             _frameBg = BPNPVectorResources.CreatePanel("Frame", transform,
-                BPNPVectorResources.PanelBg, BPNPVectorResources.LineStrong, 1f, raycast: true);
+                BPNPVectorResources.PanelBg, Color.clear, 1f, raycast: true);
             BPNPVectorResources.Stretch(_frameBg.rectTransform);
 
             BuildHeader();
@@ -282,8 +282,7 @@ namespace BestPartIsNoPart.UI
         private void BuildHeader()
         {
             var hdr = BPNPVectorResources.CreatePanel("Header", transform,
-                BPNPVectorResources.Surface1, BPNPVectorResources.Line, 1f, raycast: true);
-            hdr.BorderTop = hdr.BorderLeft = hdr.BorderRight = false;
+                BPNPVectorResources.Surface1, Color.clear, 0f, raycast: true);
             BPNPVectorResources.SetTopLeft(hdr.rectTransform, 0f, 0f, WindowWidth, HeaderH);
 
             var drag = hdr.gameObject.AddComponent<HeaderDragHandler>();
@@ -293,7 +292,7 @@ namespace BestPartIsNoPart.UI
                 BPNPVectorResources.Fg, TextAlignmentOptions.Left, FontStyles.Bold);
             BPNPVectorResources.SetTopLeft(title.rectTransform, 10f, 5f, 44f, 16f);
 
-            var sep = BPNPVectorResources.CreatePanel("Sep", hdr.transform, BPNPVectorResources.Line, Color.clear, 0f);
+            var sep = BPNPVectorResources.CreatePanel("Sep", hdr.transform, Color.clear, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(sep.rectTransform, 58f, 6f, 1f, 14f);
 
             _hdrStatsLbl = BPNPVectorResources.CreateText("Stats", hdr.transform, "PARTS 0", 7.4f,
@@ -308,8 +307,7 @@ namespace BestPartIsNoPart.UI
         private void BuildTabBar()
         {
             var bar = BPNPVectorResources.CreatePanel("TabBar", transform,
-                BPNPVectorResources.WellBg, BPNPVectorResources.Line, 1f, raycast: false);
-            bar.BorderTop = bar.BorderLeft = bar.BorderRight = false;
+                BPNPVectorResources.WellBg, Color.clear, 0f, raycast: false);
             BPNPVectorResources.SetTopLeft(bar.rectTransform, 0f, HeaderH, WindowWidth, TabBarH);
 
             string[] names = { "WELD", "OPT", "CLUSTER", "RCS" };
@@ -326,8 +324,7 @@ namespace BestPartIsNoPart.UI
         private void BuildFooter()
         {
             var ftr = BPNPVectorResources.CreatePanel("Footer", transform,
-                BPNPVectorResources.Surface1, BPNPVectorResources.Line, 1f, raycast: false);
-            ftr.BorderBottom = ftr.BorderLeft = ftr.BorderRight = false;
+                BPNPVectorResources.Surface1, Color.clear, 0f, raycast: false);
             BPNPVectorResources.SetTopLeft(ftr.rectTransform, 0f, WindowHeight - FooterH, WindowWidth, FooterH);
 
             _footerDot = BPNPVectorResources.CreatePanel("Dot", ftr.transform, Color.clear, Color.clear, 0f);
@@ -379,7 +376,7 @@ namespace BestPartIsNoPart.UI
 
             // Primary Selection Inspection Well (y=38, h=156)
             var well = BPNPVectorResources.CreatePanel("SelWell", page.transform,
-                BPNPVectorResources.WellBg, BPNPVectorResources.Line, 1f);
+                BPNPVectorResources.WellBg, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(well.rectTransform, 8f, 38f, InnerW, 156f);
 
             // 3 Metric cells (y=6..44)
@@ -423,7 +420,7 @@ namespace BestPartIsNoPart.UI
 
             // Live Hover Inspector (y=200, h=62)
             var hov = BPNPVectorResources.CreatePanel("HoverWell", page.transform,
-                BPNPVectorResources.Surface1, BPNPVectorResources.Line, 1f);
+                BPNPVectorResources.Surface1, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(hov.rectTransform, 8f, 200f, InnerW, 62f);
 
             _wHoverTitle = BPNPVectorResources.CreateText("HTitle", hov.transform, string.Empty, 7.8f,
@@ -440,7 +437,7 @@ namespace BestPartIsNoPart.UI
 
             // Context Unweld Bar (y=270, h=46 — auto-hides when no welded part clicked!)
             var uw = BPNPVectorResources.CreatePanel("UnweldBar", page.transform,
-                BPNPVectorResources.WellBg, BPNPVectorResources.Normal, 1f);
+                BPNPVectorResources.NormalFill, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(uw.rectTransform, 8f, 270f, InnerW, 46f);
             _wUnweldRow = uw.gameObject;
 
@@ -473,7 +470,7 @@ namespace BestPartIsNoPart.UI
 
             // 1. Audit Table Well (y=8, h=132)
             var audit = BPNPVectorResources.CreatePanel("AuditWell", page.transform,
-                BPNPVectorResources.WellBg, BPNPVectorResources.Line, 1f);
+                BPNPVectorResources.WellBg, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(audit.rectTransform, 8f, 8f, InnerW, 132f);
 
             // Row 0: Weld Islands
@@ -558,7 +555,7 @@ namespace BestPartIsNoPart.UI
 
             // 5. Transparent Pre-Launch Compiler Well (y=276, h=96 — pinned cleanly to bottom)
             var pre = BPNPVectorResources.CreatePanel("PreLaunch", page.transform,
-                BPNPVectorResources.Surface1, BPNPVectorResources.Line, 1f);
+                BPNPVectorResources.Surface1, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(pre.rectTransform, 8f, ContentH - 104f, InnerW, 96f);
             _oPreLaunchBox = pre.gameObject;
 
@@ -616,7 +613,7 @@ namespace BestPartIsNoPart.UI
 
             // Empty state well
             var empty = BPNPVectorResources.CreatePanel("ClEmpty", page.transform,
-                BPNPVectorResources.WellBg, BPNPVectorResources.Line, 1f);
+                BPNPVectorResources.WellBg, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(empty.rectTransform, 8f, 120f, InnerW, 64f);
             var eLbl = BPNPVectorResources.CreateText("ELbl", empty.transform,
                 "NO CLUSTER-CAPABLE STACK ENGINES ON CRAFT", 7.8f,
@@ -634,7 +631,7 @@ namespace BestPartIsNoPart.UI
             BPNPVectorResources.SetTopLeft(rPrev, 8f, 8f, 26f, 24f);
 
             var engWell = BPNPVectorResources.CreatePanel("EngWell", _cActiveBox.transform,
-                BPNPVectorResources.WellBg, BPNPVectorResources.Line, 1f);
+                BPNPVectorResources.WellBg, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(engWell.rectTransform, 38f, 8f, 344f, 24f);
             _cEngineLbl = BPNPVectorResources.CreateText("ELbl", engWell.transform, "—", 7.8f,
                 BPNPVectorResources.Fg, TextAlignmentOptions.Center, FontStyles.Bold, useEllipsis: true);
@@ -651,7 +648,7 @@ namespace BestPartIsNoPart.UI
             _cBlueprint.raycastTarget = false;
 
             var clMet = BPNPVectorResources.CreatePanel("ClMet", _cActiveBox.transform,
-                BPNPVectorResources.WellBg, BPNPVectorResources.Line, 1f);
+                BPNPVectorResources.WellBg, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(clMet.rectTransform, 140f, 38f, 272f, 62f);
 
             CreateMetricCell(clMet.transform, "TOTAL", 8f, 4f, 66f, out _cTotVal);
@@ -686,7 +683,7 @@ namespace BestPartIsNoPart.UI
 
             // 4. Preset Grid (with 3 px overlay scrollbar!) / Custom Ring Steppers (y=194, h=76)
             var presetWell = BPNPVectorResources.CreatePanel("PresetWell", _cActiveBox.transform,
-                BPNPVectorResources.WellBg, BPNPVectorResources.Line, 1f);
+                BPNPVectorResources.WellBg, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(presetWell.rectTransform, 8f, 194f, InnerW, 76f);
 
             var scroll = BPNPVectorResources.CreateOverlayScrollRect("PresetScroll", presetWell.transform,
@@ -772,7 +769,7 @@ namespace BestPartIsNoPart.UI
 
             // Empty state
             var empty = BPNPVectorResources.CreatePanel("RcsEmpty", page.transform,
-                BPNPVectorResources.WellBg, BPNPVectorResources.Line, 1f);
+                BPNPVectorResources.WellBg, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(empty.rectTransform, 8f, 120f, InnerW, 64f);
             var eLbl = BPNPVectorResources.CreateText("ELbl", empty.transform,
                 "NO ACTIVE RCS MODULES ON CRAFT", 7.8f,
@@ -786,7 +783,7 @@ namespace BestPartIsNoPart.UI
 
             // 1. Telemetry Well (y=8, h=142)
             var well = BPNPVectorResources.CreatePanel("RcsWell", _rActiveBox.transform,
-                BPNPVectorResources.WellBg, BPNPVectorResources.Line, 1f);
+                BPNPVectorResources.WellBg, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(well.rectTransform, 8f, 8f, InnerW, 142f);
 
             CreateMetricCell(well.transform, "MODS / NOZZLES", 8f, 6f, 120f, out _rModVal);
@@ -814,7 +811,7 @@ namespace BestPartIsNoPart.UI
             {
                 float ax = 88f + i * 48f + (i >= 3 ? 16f : 0f);
                 _rAuthBgs[i] = BPNPVectorResources.CreatePanel("Auth_" + i, well.transform,
-                    BPNPVectorResources.Surface1, BPNPVectorResources.Line, 1f);
+                    BPNPVectorResources.Surface1, Color.clear, 0f);
                 BPNPVectorResources.SetTopLeft(_rAuthBgs[i].rectTransform, ax, 108f, 42f, 22f);
                 _rAuthLbls[i] = BPNPVectorResources.CreateText("AL_" + i, _rAuthBgs[i].transform, axisNames[i], 7.4f,
                     BPNPVectorResources.FgDim, TextAlignmentOptions.Center, FontStyles.Bold);
@@ -854,7 +851,7 @@ namespace BestPartIsNoPart.UI
 
             // 4. Context Warning Box (y=230, h=48 — auto-hides unless HasLongHostUnbalanced!)
             var warn = BPNPVectorResources.CreatePanel("RcsWarn", _rActiveBox.transform,
-                BPNPVectorResources.AmberFill, BPNPVectorResources.Amber, 1f);
+                BPNPVectorResources.AmberFill, Color.clear, 0f);
             BPNPVectorResources.SetTopLeft(warn.rectTransform, 8f, 230f, InnerW, 48f);
             var wLbl = BPNPVectorResources.CreateText("WLbl", warn.transform,
                 "RCS MODULE SPANS FORE & AFT OF CoM — ENABLE FORE/AFT SPLIT IN OPT BEFORE WELDING OR LAUNCHING.",
@@ -1388,13 +1385,12 @@ namespace BestPartIsNoPart.UI
             bool[] auth = { rep.HasPitch, rep.HasYaw, rep.HasRoll, rep.HasX, rep.HasY, rep.HasZ };
             for (int i = 0; i < 6; i++)
             {
-                Color fill = auth[i] ? BPNPVectorResources.OkFill : BPNPVectorResources.WellBg;
-                Color brd = auth[i] ? BPNPVectorResources.Ok : BPNPVectorResources.LineSoft;
+                Color fill = auth[i] ? BPNPVectorResources.OkFill : BPNPVectorResources.Surface1;
                 Color txt = auth[i] ? BPNPVectorResources.Ok : BPNPVectorResources.FgDim;
-                if (_rAuthBgs[i].FillColor != fill || _rAuthBgs[i].BorderColor != brd)
+                if (_rAuthBgs[i].FillColor != fill || _rAuthBgs[i].BorderColor != Color.clear)
                 {
                     _rAuthBgs[i].FillColor = fill;
-                    _rAuthBgs[i].BorderColor = brd;
+                    _rAuthBgs[i].BorderColor = Color.clear;
                     _rAuthBgs[i].SetVerticesDirty();
                 }
                 _rAuthLbls[i].color = txt;
@@ -1456,7 +1452,7 @@ namespace BestPartIsNoPart.UI
 
         internal void SetDragBorder(bool dragging)
         {
-            _frameBg.BorderColor = dragging ? BPNPVectorResources.Accent : BPNPVectorResources.LineStrong;
+            _frameBg.BorderColor = dragging ? BPNPVectorResources.Accent : Color.clear;
             _frameBg.SetVerticesDirty();
         }
 
@@ -1528,14 +1524,12 @@ namespace BestPartIsNoPart.UI
 
         private static void CreateHorizontalHairline(Transform parent, float x, float y, float w)
         {
-            var line = BPNPVectorResources.CreatePanel("HLine", parent, BPNPVectorResources.LineSoft, Color.clear, 0f);
-            BPNPVectorResources.SetTopLeft(line.rectTransform, x, y, w, 1f);
+            // Borderless stepped matte: rely on spacing and tonal hierarchy (0 px layout change)
         }
 
         private static void CreateVerticalHairline(Transform parent, float x, float y, float h)
         {
-            var line = BPNPVectorResources.CreatePanel("VLine", parent, BPNPVectorResources.LineSoft, Color.clear, 0f);
-            BPNPVectorResources.SetTopLeft(line.rectTransform, x, y, 1f, h);
+            // Borderless stepped matte: rely on spacing and tonal hierarchy (0 px layout change)
         }
 
         #endregion

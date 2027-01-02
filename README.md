@@ -6,9 +6,9 @@
 
 <p>
   <img src="https://img.shields.io/badge/KSP-1.12.5-0f172a?style=flat-square" alt="KSP 1.12.5">
-  <img src="https://img.shields.io/badge/version-2.9.0-0284c7?style=flat-square" alt="Version 2.9.0">
+  <img src="https://img.shields.io/badge/version-2.9.1-0284c7?style=flat-square" alt="Version 2.9.1">
   <img src="https://img.shields.io/badge/.NET-4.7.2-1e293b?style=flat-square" alt=".NET 4.7.2">
-  <img src="https://img.shields.io/badge/Harmony-24%20hooks-334155?style=flat-square" alt="24 Harmony hooks">
+  <img src="https://img.shields.io/badge/Harmony-26%20hooks-334155?style=flat-square" alt="26 Harmony hooks">
   <img src="https://img.shields.io/badge/ModuleManager-4.2%2B-334155?style=flat-square" alt="ModuleManager 4.2+">
   <img src="https://img.shields.io/badge/license-MIT-15803d?style=flat-square" alt="License MIT">
 </p>

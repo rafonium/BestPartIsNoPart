@@ -2013,15 +2013,25 @@ namespace BestPartIsNoPart
                     else if (!pr.enabled)
                         dst.AddValue("renOnIdx", childIdx);
 
-                    // Capture mainTexture swap (e.g. B9PartSwitch texture switcher / ModulePartVariants)
+                    // Capture mainTexture & normal map swaps (e.g. B9PartSwitch texture switcher / ModulePartVariants)
                     Material pm = pr.sharedMaterial;
                     Material lm = lr.sharedMaterial;
-                    if (lm != null && pm != null && lm.HasProperty("_MainTex") && pm.HasProperty("_MainTex"))
+                    if (lm != null && pm != null)
                     {
-                        Texture pt = pm.GetTexture("_MainTex");
-                        Texture lt = lm.GetTexture("_MainTex");
-                        if (lt != null && lt != pt && !string.IsNullOrEmpty(lt.name))
-                            dst.AddValue("texIdx", childIdx + "|" + lt.name);
+                        if (lm.HasProperty("_MainTex") && pm.HasProperty("_MainTex"))
+                        {
+                            Texture pt = pm.GetTexture("_MainTex");
+                            Texture lt = lm.GetTexture("_MainTex");
+                            if (lt != null && lt != pt && !string.IsNullOrEmpty(lt.name))
+                                dst.AddValue("texIdx", childIdx + "|" + lt.name);
+                        }
+                        if (lm.HasProperty("_BumpMap") && pm.HasProperty("_BumpMap"))
+                        {
+                            Texture pb = pm.GetTexture("_BumpMap");
+                            Texture lb = lm.GetTexture("_BumpMap");
+                            if (lb != null && lb != pb && !string.IsNullOrEmpty(lb.name))
+                                dst.AddValue("bumpIdx", childIdx + "|" + lb.name);
+                        }
                     }
                 }
 
@@ -2120,7 +2130,7 @@ namespace BestPartIsNoPart
                 if (r != null) r.enabled = false;
             }
 
-            // 3. Apply texture overrides by index path
+            // 3. Apply texture overrides by index path (_MainTex and _BumpMap)
             string[] texIdx = src.GetValues("texIdx");
             if (texIdx.Length > 0 && GameDatabase.Instance != null)
             {
@@ -2137,6 +2147,25 @@ namespace BestPartIsNoPart
                     Texture2D tex = GameDatabase.Instance.GetTexture(texName, false);
                     if (tex != null && r.material != null && r.material.HasProperty("_MainTex"))
                         r.material.SetTexture("_MainTex", tex);
+                }
+            }
+
+            string[] bumpIdx = src.GetValues("bumpIdx");
+            if (bumpIdx.Length > 0 && GameDatabase.Instance != null)
+            {
+                for (int i = 0; i < bumpIdx.Length; i++)
+                {
+                    int sep = bumpIdx[i].IndexOf('|');
+                    if (sep <= 0 || sep >= bumpIdx[i].Length - 1) continue;
+                    string idxPath = bumpIdx[i].Substring(0, sep);
+                    string texName = bumpIdx[i].Substring(sep + 1);
+                    Transform t = ResolveByIndexPath(slotRoot, idxPath);
+                    var r = t != null ? t.GetComponent<Renderer>() : null;
+                    if (r == null) continue;
+
+                    Texture2D bumpTex = GameDatabase.Instance.GetTexture(texName, true);
+                    if (bumpTex != null && r.material != null && r.material.HasProperty("_BumpMap"))
+                        r.material.SetTexture("_BumpMap", bumpTex);
                 }
             }
         }
@@ -2880,7 +2909,7 @@ namespace BestPartIsNoPart
             for (int i = 0; i < toDestroy.Count; i++)
             {
                 if (toDestroy[i] != null)
-                    UnityEngine.Object.Destroy(toDestroy[i]);
+                    UnityEngine.Object.DestroyImmediate(toDestroy[i]);
             }
             return toDestroy.Count;
         }

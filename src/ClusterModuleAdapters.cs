@@ -28,6 +28,8 @@ namespace BestPartIsNoPart
         // B9PartSwitch
         public static Type B9PartSwitchType;
         public static MethodInfo B9OnPartModelChanged;
+        public static MethodInfo B9InitializeSubtypes;
+        public static MethodInfo B9ReinitializeModel;
         public static MethodInfo B9UpdateSubtype;
         public static MethodInfo B9UpdateOnStart;
         public static PropertyInfo B9CurrentSubtypeName;
@@ -223,6 +225,8 @@ namespace BestPartIsNoPart
             if (B9PartSwitchType != null)
             {
                 B9OnPartModelChanged = B9PartSwitchType.GetMethod("OnPartModelChanged", any);
+                B9InitializeSubtypes = B9PartSwitchType.GetMethod("InitializeSubtypes", any);
+                B9ReinitializeModel = B9PartSwitchType.GetMethod("ReinitializeModel", any);
                 B9UpdateSubtype = B9PartSwitchType.GetMethod("UpdateSubtype", any);
                 B9UpdateOnStart = B9PartSwitchType.GetMethod("UpdateOnStart", any);
                 B9CurrentSubtypeName = B9PartSwitchType.GetProperty("CurrentSubtypeName", any);

@@ -86,62 +86,48 @@ namespace BestPartIsNoPart.UI
             bool enabled = Button == null || Button.interactable;
             BPNPButtonTone eff = enabled ? _tone : BPNPButtonTone.Disabled;
 
-            Color fill, border, text, hi = Color.clear;
+            Color fill, text;
             switch (eff)
             {
                 case BPNPButtonTone.Ghost:
                     fill = _pressed ? BPNPVectorResources.WellBg : (_hovered ? BPNPVectorResources.Surface2 : Color.clear);
-                    border = _hovered ? BPNPVectorResources.Line : Color.clear;
                     text = _hovered ? BPNPVectorResources.Fg : BPNPVectorResources.FgMuted;
                     break;
                 case BPNPButtonTone.Accent:
                     fill = _pressed ? BPNPVectorResources.AccentFillPress : (_hovered ? BPNPVectorResources.AccentFillHover : BPNPVectorResources.AccentFill);
-                    border = BPNPVectorResources.Accent;
                     text = BPNPVectorResources.Accent;
-                    hi = _pressed ? Color.clear : BPNPVectorResources.BevelHi;
                     break;
                 case BPNPButtonTone.Ok:
                     fill = _pressed ? BPNPVectorResources.OkFillPress : (_hovered ? BPNPVectorResources.OkFillHover : BPNPVectorResources.OkFill);
-                    border = BPNPVectorResources.Ok;
                     text = BPNPVectorResources.Ok;
-                    hi = _pressed ? Color.clear : BPNPVectorResources.BevelHi;
                     break;
                 case BPNPButtonTone.Amber:
                     fill = _pressed ? BPNPVectorResources.AmberFillPress : (_hovered ? BPNPVectorResources.AmberFillHover : BPNPVectorResources.AmberFill);
-                    border = BPNPVectorResources.Amber;
                     text = BPNPVectorResources.Amber;
-                    hi = _pressed ? Color.clear : BPNPVectorResources.BevelHi;
                     break;
                 case BPNPButtonTone.Danger:
                     fill = _pressed ? BPNPVectorResources.DangerFillPress : (_hovered ? BPNPVectorResources.DangerFillHover : BPNPVectorResources.DangerFill);
-                    border = BPNPVectorResources.Danger;
                     text = BPNPVectorResources.Danger;
-                    hi = _pressed ? Color.clear : BPNPVectorResources.BevelHi;
                     break;
                 case BPNPButtonTone.PrimarySolid:
                     fill = _pressed ? BPNPVectorResources.PrimaryPress : (_hovered ? BPNPVectorResources.PrimaryHover : BPNPVectorResources.PrimaryFill);
-                    border = BPNPVectorResources.Accent;
                     text = BPNPVectorResources.PrimaryText;
-                    hi = _pressed ? Color.clear : BPNPVectorResources.PrimaryBevel;
                     break;
                 case BPNPButtonTone.Disabled:
                     fill = BPNPVectorResources.WellBg;
-                    border = BPNPVectorResources.LineSoft;
                     text = BPNPVectorResources.FgDim;
                     break;
-                default: // Default raised matte button
+                default: // Borderless stepped matte button
                     fill = _pressed ? BPNPVectorResources.WellBg : (_hovered ? BPNPVectorResources.Surface2 : BPNPVectorResources.Surface1);
-                    border = _hovered ? BPNPVectorResources.LineStrong : BPNPVectorResources.Line;
                     text = _hovered ? BPNPVectorResources.Fg : BPNPVectorResources.Fg2;
-                    hi = _pressed ? Color.clear : BPNPVectorResources.BevelHi;
                     break;
             }
 
-            if (Bg.FillColor != fill || Bg.BorderColor != border || Bg.TopHighlightColor != hi || Bg.GlyphColor != text)
+            if (Bg.FillColor != fill || Bg.BorderColor != Color.clear || Bg.TopHighlightColor != Color.clear || Bg.GlyphColor != text)
             {
                 Bg.FillColor = fill;
-                Bg.BorderColor = border;
-                Bg.TopHighlightColor = hi;
+                Bg.BorderColor = Color.clear;
+                Bg.TopHighlightColor = Color.clear;
                 Bg.GlyphColor = text;
                 Bg.SetVerticesDirty();
             }
@@ -156,11 +142,11 @@ namespace BestPartIsNoPart.UI
     /// </summary>
     internal static class BPNPVectorResources
     {
-        // Surface hierarchy (VectorHUD Stepped Matte Tactical Aerospace)
-        public static readonly Color PanelBg    = new Color(0.039f, 0.047f, 0.063f, 0.96f); // #0A0C10
-        public static readonly Color Surface1   = new Color(0.067f, 0.082f, 0.110f, 1.00f); // #11151C
-        public static readonly Color Surface2   = new Color(0.098f, 0.122f, 0.161f, 1.00f); // #191F29
-        public static readonly Color WellBg     = new Color(0.024f, 0.031f, 0.043f, 1.00f); // #06080B
+        // Surface hierarchy (VectorHUD Borderless Stepped Matte Tactical Aerospace)
+        public static readonly Color PanelBg    = new Color(0.055f, 0.071f, 0.094f, 0.97f); // #0E1218
+        public static readonly Color Surface1   = new Color(0.075f, 0.094f, 0.133f, 1.00f); // #131822
+        public static readonly Color Surface2   = new Color(0.110f, 0.141f, 0.196f, 1.00f); // #1C2432
+        public static readonly Color WellBg     = new Color(0.020f, 0.027f, 0.039f, 1.00f); // #05070A
 
         public static readonly Color Line       = new Color(1.00f, 1.00f, 1.00f, 0.13f);
         public static readonly Color LineSoft   = new Color(1.00f, 1.00f, 1.00f, 0.06f);
@@ -175,9 +161,9 @@ namespace BestPartIsNoPart.UI
 
         // Functional semantic accents
         public static readonly Color Accent          = new Color(0.220f, 0.741f, 0.973f, 1.00f); // #38BDF8
-        public static readonly Color AccentFill      = new Color(0.220f, 0.741f, 0.973f, 0.14f);
-        public static readonly Color AccentFillHover = new Color(0.220f, 0.741f, 0.973f, 0.22f);
-        public static readonly Color AccentFillPress = new Color(0.220f, 0.741f, 0.973f, 0.09f);
+        public static readonly Color AccentFill      = new Color(0.220f, 0.741f, 0.973f, 0.19f);
+        public static readonly Color AccentFillHover = new Color(0.220f, 0.741f, 0.973f, 0.27f);
+        public static readonly Color AccentFillPress = new Color(0.220f, 0.741f, 0.973f, 0.12f);
 
         public static readonly Color PrimaryFill     = new Color(0.094f, 0.557f, 0.773f, 0.92f);
         public static readonly Color PrimaryHover    = new Color(0.145f, 0.655f, 0.890f, 0.96f);
@@ -186,22 +172,22 @@ namespace BestPartIsNoPart.UI
         public static readonly Color PrimaryText     = new Color(0.975f, 0.990f, 1.00f, 1.00f);
 
         public static readonly Color Ok              = new Color(0.133f, 0.773f, 0.369f, 1.00f); // #22C55E
-        public static readonly Color OkFill          = new Color(0.133f, 0.773f, 0.369f, 0.14f);
-        public static readonly Color OkFillHover     = new Color(0.133f, 0.773f, 0.369f, 0.22f);
-        public static readonly Color OkFillPress     = new Color(0.133f, 0.773f, 0.369f, 0.09f);
+        public static readonly Color OkFill          = new Color(0.133f, 0.773f, 0.369f, 0.19f);
+        public static readonly Color OkFillHover     = new Color(0.133f, 0.773f, 0.369f, 0.27f);
+        public static readonly Color OkFillPress     = new Color(0.133f, 0.773f, 0.369f, 0.12f);
 
         public static readonly Color Amber           = new Color(0.961f, 0.620f, 0.043f, 1.00f); // #F59E0B
-        public static readonly Color AmberFill       = new Color(0.961f, 0.620f, 0.043f, 0.14f);
-        public static readonly Color AmberFillHover  = new Color(0.961f, 0.620f, 0.043f, 0.22f);
-        public static readonly Color AmberFillPress  = new Color(0.961f, 0.620f, 0.043f, 0.09f);
+        public static readonly Color AmberFill       = new Color(0.961f, 0.620f, 0.043f, 0.19f);
+        public static readonly Color AmberFillHover  = new Color(0.961f, 0.620f, 0.043f, 0.27f);
+        public static readonly Color AmberFillPress  = new Color(0.961f, 0.620f, 0.043f, 0.12f);
 
         public static readonly Color Danger          = new Color(0.937f, 0.267f, 0.267f, 1.00f); // #EF4444
-        public static readonly Color DangerFill      = new Color(0.937f, 0.267f, 0.267f, 0.16f);
-        public static readonly Color DangerFillHover = new Color(0.937f, 0.267f, 0.267f, 0.25f);
-        public static readonly Color DangerFillPress = new Color(0.937f, 0.267f, 0.267f, 0.10f);
+        public static readonly Color DangerFill      = new Color(0.937f, 0.267f, 0.267f, 0.20f);
+        public static readonly Color DangerFillHover = new Color(0.937f, 0.267f, 0.267f, 0.29f);
+        public static readonly Color DangerFillPress = new Color(0.937f, 0.267f, 0.267f, 0.13f);
 
         public static readonly Color Normal          = new Color(0.659f, 0.333f, 0.969f, 1.00f); // #A855F7
-        public static readonly Color NormalFill      = new Color(0.659f, 0.333f, 0.969f, 0.14f);
+        public static readonly Color NormalFill      = new Color(0.659f, 0.333f, 0.969f, 0.19f);
 
         public const float FontScale = 1.24f;
 
@@ -326,7 +312,7 @@ namespace BestPartIsNoPart.UI
             var go = CreateUIObject(name, parent);
             rt = go.GetComponent<RectTransform>();
 
-            var track = CreatePanel("Track", go.transform, WellBg, Line, 1f, true);
+            var track = CreatePanel("Track", go.transform, WellBg, Color.clear, 0f, true);
             Stretch(track.rectTransform, 0f, 4f, 0f, 4f);
 
             var fillArea = CreateUIObject("FillArea", go.transform);
@@ -336,7 +322,7 @@ namespace BestPartIsNoPart.UI
 
             var handleArea = CreateUIObject("HandleArea", go.transform);
             Stretch(handleArea.GetComponent<RectTransform>(), 4f, 0f, 4f, 0f);
-            var handle = CreatePanel("Handle", handleArea.transform, Accent, WellBg, 1f, true);
+            var handle = CreatePanel("Handle", handleArea.transform, Accent, Color.clear, 0f, true);
             handle.rectTransform.sizeDelta = new Vector2(8f, 12f);
 
             var sl = go.AddComponent<Slider>();
