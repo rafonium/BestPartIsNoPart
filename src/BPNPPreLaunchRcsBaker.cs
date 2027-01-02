@@ -22,11 +22,48 @@ namespace BestPartIsNoPart
     {
         private static string _pendingBannerMsg;
         private static bool _flightReadyHooked;
+        private static int _byeWobbleState; // 0 = unknown, 1 = not detected, 2 = detected
+        private static bool _loggedByeWobbleYield;
+
+        private static bool IsByeWobbleInstalled()
+        {
+            if (_byeWobbleState != 0)
+                return _byeWobbleState == 2;
+
+            bool found = false;
+            if (AssemblyLoader.loadedAssemblies != null)
+            {
+                for (int i = 0; i < AssemblyLoader.loadedAssemblies.Count; i++)
+                {
+                    var asm = AssemblyLoader.loadedAssemblies[i];
+                    if (asm != null && string.Equals(asm.name, "ByeWobble", StringComparison.OrdinalIgnoreCase))
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            _byeWobbleState = found ? 2 : 1;
+            return found;
+        }
 
         public static void TryAutoAbsorbOnLaunch(ShipConstruct ship)
         {
             if (!HighLogic.LoadedSceneIsFlight || ship == null || ship.Parts == null || ship.Parts.Count < 2)
                 return;
+
+            // Auto-yield pre-launch RCS absorption & full auto-compact when ByeWobble is installed
+            // (ByeWobble handles compound rigid-body + stage-chunk mesh baking in Flight; BPNP Engine Clusters,
+            // Differential Thrust, and manual VAB tools stay 100% active with zero launch exceptions!).
+            if (IsByeWobbleInstalled())
+            {
+                if (!_loggedByeWobbleYield)
+                {
+                    _loggedByeWobbleYield = true;
+                    Debug.Log("[BestPartIsNoPart] ByeWobble detected — auto-yielding Pre-Launch RCS Auto-Bake & Auto-Compact (Engine Clusters & Differential Thrust stay 100% active).");
+                }
+                return;
+            }
 
             BPNPPerformanceSettings settings = BPNPPerformanceSettings.Current;
             bool doFullCompact = settings != null && settings.enableFullPreLaunchAutoCompact;
